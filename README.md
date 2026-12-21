@@ -4,6 +4,22 @@
 
 ---
 
+## Screenshots
+
+### Phone (Compact Layout)
+
+| Queue & Mini-Player | Target Cadence Player | Settings & Audio-Saver |
+| :---: | :---: | :---: |
+| <img src="docs/screenshots/phone-queue.png" alt="Cadence Queue tab with Now-Playing mini-player and full-width Import button" width="260" /> | <img src="docs/screenshots/phone-player.png" alt="Cadence Player tab with 170 BPM Target Cadence hero card and playback controls" width="260" /> | <img src="docs/screenshots/phone-settings.png" alt="Cadence Settings tab with Smart Half/Double-Time Match, Pitch Lock, and Audio-Saver 144p" width="260" /> |
+
+### Tablet & Desktop (Adaptive Multi-Pane Layout)
+
+<p align="center">
+  <img src="docs/screenshots/tablet-desktop.png" alt="Cadence adaptive two-pane tablet and desktop workspace" width="840" />
+</p>
+
+---
+
 ## Features
 
 ### Dynamic Running Cadence Engine
