@@ -149,6 +149,36 @@ class CadenceViewModelTest {
     }
 
     @Test
+    fun isAudioActivelyPlaying_onlyTrueWhenYouTubeAudioActuallyPlaying() = runTest {
+        val vm = CadenceViewModel(fakeRepo, fakeAudio, fakeMetronome, enablePositionTicker = false)
+        advanceUntilIdle()
+
+        vm.importYouTubePlaylist("PL1234567890")
+        advanceUntilIdle()
+        assertFalse(vm.uiState.value.isAudioActivelyPlaying)
+
+        // User starts YouTube playback — while loading/buffering, wave stays still
+        vm.togglePlayPause()
+        advanceUntilIdle()
+        assertTrue(vm.uiState.value.isPlaying)
+        assertFalse(vm.uiState.value.isAudioActivelyPlaying)
+
+        // YouTube reports active audio playing -> soundwave animates
+        vm.onYouTubeTelemetry(positionSec = 5, durationSec = 200, playing = true, appliedRate = 1.21f)
+        assertTrue(vm.uiState.value.isAudioActivelyPlaying)
+
+        // YouTube pauses or buffers -> soundwave stops immediately
+        vm.onYouTubeTelemetry(positionSec = 6, durationSec = 200, playing = false, appliedRate = 1.21f)
+        assertFalse(vm.uiState.value.isAudioActivelyPlaying)
+
+        // Resumes playing -> animates again, then Cadence Pause stops it
+        vm.onYouTubeTelemetry(positionSec = 8, durationSec = 200, playing = true, appliedRate = 1.21f)
+        assertTrue(vm.uiState.value.isAudioActivelyPlaying)
+        vm.pausePlayback()
+        assertFalse(vm.uiState.value.isAudioActivelyPlaying)
+    }
+
+    @Test
     fun multiSelectAndReorderTracks_updatesPlaylistOrderAndDeletion() = runTest {
         val vm = CadenceViewModel(fakeRepo, fakeAudio, fakeMetronome)
         advanceUntilIdle()

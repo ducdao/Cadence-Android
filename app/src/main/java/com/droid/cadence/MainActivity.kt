@@ -1,6 +1,5 @@
 package com.droid.cadence
 
-import android.app.Activity
 import android.app.assist.AssistContent
 import android.content.BroadcastReceiver
 import android.content.Context
@@ -22,6 +21,8 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
+import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -29,7 +30,6 @@ import androidx.core.content.ContextCompat
 import androidx.core.net.toUri
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
-import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.lifecycleScope
 import androidx.window.layout.WindowInfoTracker
 import androidx.window.layout.WindowLayoutInfo
@@ -194,6 +194,15 @@ class MainActivity : ComponentActivity() {
 
         setContent {
             val layoutInfo by windowLayoutInfoFlow.collectAsState()
+            val darkTheme = isSystemInDarkTheme()
+            val expandedPlayer = isFullscreenState.value
+            SideEffect {
+                val controller = WindowCompat.getInsetsController(window, window.decorView)
+                controller.show(WindowInsetsCompat.Type.systemBars())
+                val lightIcons = expandedPlayer || darkTheme
+                controller.isAppearanceLightStatusBars = !lightIcons
+                controller.isAppearanceLightNavigationBars = !lightIcons
+            }
             CadenceTheme {
                 CadenceApp(
                     viewModel = viewModel,
@@ -299,23 +308,10 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun toggleFullscreenMode() {
-        val next = !isFullscreenState.value
-        isFullscreenState.value = next
-        if (Build.VERSION.SDK_INT >= 35) {
-            val mode = if (next) {
-                Activity.FULLSCREEN_MODE_REQUEST_ENTER
-            } else {
-                Activity.FULLSCREEN_MODE_REQUEST_EXIT
-            }
-            runCatching { requestFullscreenMode(mode, null) }
-        }
+        isFullscreenState.value = !isFullscreenState.value
+        // Always keep the system status bar and bottom gesture navigation bar visible
         val controller = WindowCompat.getInsetsController(window, window.decorView)
-        if (next) {
-            controller.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
-            controller.hide(WindowInsetsCompat.Type.systemBars())
-        } else {
-            controller.show(WindowInsetsCompat.Type.systemBars())
-        }
+        controller.show(WindowInsetsCompat.Type.systemBars())
     }
 
     private fun launchAdjacentWindow() {

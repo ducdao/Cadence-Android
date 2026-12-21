@@ -58,6 +58,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
+import org.robolectric.shadows.ShadowDialog
 import org.robolectric.shadows.ShadowLooper
 import java.io.File
 import java.io.FileOutputStream
@@ -79,7 +80,7 @@ class CadenceScreenshotCaptureTest {
         return dir
     }
 
-    private fun saveRootScreenshot(filename: String) {
+    private fun saveRootScreenshot(filename: String, includeDialog: Boolean = false) {
         composeRule.mainClock.advanceTimeBy(280L)
         ShadowLooper.runUiThreadTasks()
         lateinit var bitmap: Bitmap
@@ -90,6 +91,17 @@ class CadenceScreenshotCaptureTest {
             bitmap = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
             val canvas = Canvas(bitmap)
             rootView.draw(canvas)
+            if (includeDialog) {
+                val dlg = ShadowDialog.getLatestDialog()
+                val dialogView = dlg?.window?.decorView
+                if (dialogView != null && dialogView.width > 0 && dialogView.height > 0) {
+                    canvas.drawColor(android.graphics.Color.argb(115, 0, 0, 0))
+                    canvas.save()
+                    canvas.translate((w - dialogView.width) / 2f, (h - dialogView.height) / 2f)
+                    dialogView.draw(canvas)
+                    canvas.restore()
+                }
+            }
         }
         val outFile = File(outputDir(), filename)
         FileOutputStream(outFile).use { stream ->
@@ -182,6 +194,83 @@ class CadenceScreenshotCaptureTest {
         composeRule.mainClock.advanceTimeBy(350L)
         ShadowLooper.runUiThreadTasks()
         saveRootScreenshot("phone-settings.png")
+    }
+
+    @Test
+    @Config(qualifiers = "w412dp-h915dp-xxhdpi")
+    fun captureBpmEditorAndImportDialogs() {
+        if (!shouldCapture()) return
+        val vm = createPopulatedViewModel()
+        composeRule.setContent {
+            CadenceTheme(darkTheme = false) {
+                CadenceApp(
+                    viewModel = vm,
+                    windowLayoutInfo = null,
+                    isInPictureInPicture = false,
+                    isFullscreen = false,
+                    onToggleFullscreen = {},
+                    onPickLocalAudio = {},
+                    onExportSnapshot = {},
+                    onImportSnapshot = {},
+                    onOpenNewWindow = {},
+                    onOpenExternalYouTube = {},
+                    onCopyDroppedUri = {}
+                )
+            }
+        }
+        composeRule.waitUntil(3000) { vm.uiState.value.activeTrack != null }
+        composeRule.waitForIdle()
+
+        // 1. Tap first song speed pill -> Edit / Tap Tempo BPM dialog
+        composeRule.onNodeWithTag("speed_pill_t1").performClick()
+        composeRule.waitForIdle()
+        saveRootScreenshot("phone-bpm-editor.png", includeDialog = true)
+    }
+
+    @Test
+    @Config(qualifiers = "w412dp-h915dp-xxhdpi")
+    fun captureImportDialog() {
+        if (!shouldCapture()) return
+        val vm = createPopulatedViewModel()
+        composeRule.setContent {
+            CadenceTheme(darkTheme = false) {
+                CadenceApp(
+                    viewModel = vm,
+                    windowLayoutInfo = null,
+                    isInPictureInPicture = false,
+                    isFullscreen = false,
+                    onToggleFullscreen = {},
+                    onPickLocalAudio = {},
+                    onExportSnapshot = {},
+                    onImportSnapshot = {},
+                    onOpenNewWindow = {},
+                    onOpenExternalYouTube = {},
+                    onCopyDroppedUri = {}
+                )
+            }
+        }
+        composeRule.waitUntil(3000) { vm.uiState.value.activeTrack != null }
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("import_playlist_button").performClick()
+        composeRule.waitForIdle()
+        saveRootScreenshot("phone-import-dialog.png", includeDialog = true)
+    }
+
+    @Test
+    @Config(qualifiers = "w1000dp-h300dp-xhdpi")
+    fun captureHeroBanner() {
+        if (!shouldCapture()) return
+        composeRule.setContent {
+            CadenceTheme(darkTheme = false) {
+                CadenceReadmeHeroBanner()
+            }
+        }
+        composeRule.mainClock.autoAdvance = false
+        composeRule.mainClock.advanceTimeByFrame()
+        composeRule.mainClock.advanceTimeBy(120L)
+        ShadowLooper.runUiThreadTasks()
+        saveRootScreenshot("cadence-banner.png")
     }
 
     @Test
@@ -292,7 +381,7 @@ private fun InstallStepGuideCard(step: Int) {
             val breadcrumb = when (step) {
                 1 -> "Settings › Security & privacy › Advanced Protection"
                 2 -> "Settings › Apps › Special app access › Install unknown apps"
-                3 -> "Files › Downloads › Cadence-1.6.4-DEBUG.apk"
+                3 -> "Files › Downloads › Cadence-1.8.2-DEBUG.apk"
                 else -> "Google Play Protect prompt (if shown)"
             }
             Text(
@@ -481,7 +570,7 @@ private fun InstallStepGuideCard(step: Int) {
                                 }
                                 Column {
                                     Text(
-                                        text = "Cadence-1.6.4-DEBUG.apk",
+                                        text = "Cadence-1.8.2-DEBUG.apk",
                                         style = MaterialTheme.typography.titleSmall,
                                         fontWeight = FontWeight.SemiBold
                                     )
@@ -634,6 +723,90 @@ private fun InstallStepGuideCard(step: Int) {
                             modifier = Modifier.fillMaxWidth()
                         ) {
                             Text("Got it (closes without installing)")
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun CadenceReadmeHeroBanner() {
+    Surface(
+        color = MaterialTheme.colorScheme.primaryContainer,
+        shape = RoundedCornerShape(36.dp),
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(14.dp)
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(horizontal = 44.dp, vertical = 28.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(32.dp)
+        ) {
+            Surface(
+                shape = RoundedCornerShape(28.dp),
+                color = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.size(120.dp)
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                        imageVector = CadenceIcons.PulseWave,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onPrimary,
+                        modifier = Modifier.size(68.dp)
+                    )
+                }
+            }
+
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(14.dp)
+                ) {
+                    Text(
+                        text = "Cadence",
+                        style = MaterialTheme.typography.displayMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onPrimaryContainer
+                    )
+                    Surface(
+                        shape = CircleShape,
+                        color = MaterialTheme.colorScheme.primary
+                    ) {
+                        Text(
+                            text = "170 BPM LOCK",
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onPrimary,
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
+                        )
+                    }
+                }
+                Text(
+                    text = "Lock every song in your YouTube Music or local playlist to your exact running cadence — with vocal pitch preserved.",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.85f)
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    listOf("Material 3 Expressive", "Smart ½× Match", "Pitch Locked", "Adaptive Phone · Tablet · Desktop").forEach { tag ->
+                        Surface(
+                            shape = CircleShape,
+                            color = MaterialTheme.colorScheme.surfaceContainerLowest.copy(alpha = 0.78f)
+                        ) {
+                            Text(
+                                text = tag,
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp)
+                            )
                         }
                     }
                 }

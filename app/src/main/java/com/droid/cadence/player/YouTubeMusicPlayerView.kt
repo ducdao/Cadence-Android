@@ -19,14 +19,12 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import java.util.Locale
@@ -118,6 +116,34 @@ object YouTubeSpeedScript {
         })();
     """.trimIndent()
 
+    /**
+     * Injects a lightweight stylesheet that hides m.youtube.com's 48dp topbar, comments, and
+     * related-video shelves and pins the HTML5 video player full-bleed (100vw x 100vh).
+     * This guarantees 100% of the <video> surface stays inside the WebView viewport even in
+     * compact/mini-player layouts, preventing Chromium IntersectionObserver/compositor stalls
+     * that previously made audio cut out unless maximized.
+     */
+    fun buildCleanPlayerCssScript(): String = """
+        (function() {
+          if (document.getElementById('cadence-clean-player-css')) return;
+          var style = document.createElement('style');
+          style.id = 'cadence-clean-player-css';
+          style.textContent =
+            'html, body { margin:0 !important; padding:0 !important; overflow:hidden !important; background:#000 !important; width:100vw !important; height:100vh !important; } ' +
+            'ytm-mobile-topbar-renderer, .mobile-topbar-header, ytm-single-column-watch-next-results-renderer, ' +
+            'ytm-pivot-bar-renderer, ytm-companion-slot, ytm-mealbar-promo-renderer, ytm-promoted-sparkles-web-renderer, ' +
+            'ytm-app > header, #header-bar, .related-chips-slot-wrapper, ytm-item-section-renderer { display:none !important; } ' +
+            '#player-container-id, .player-container, #player, .html5-video-player { ' +
+            '  position:fixed !important; top:0 !important; left:0 !important; right:0 !important; bottom:0 !important; ' +
+            '  width:100vw !important; height:100vh !important; max-width:100vw !important; max-height:100vh !important; ' +
+            '  margin:0 !important; padding:0 !important; z-index:99999 !important; background:#000 !important; } ' +
+            'video.html5-main-video, video { ' +
+            '  position:fixed !important; top:0 !important; left:0 !important; ' +
+            '  width:100vw !important; height:100vh !important; object-fit:contain !important; }';
+          (document.head || document.documentElement).appendChild(style);
+        })();
+    """.trimIndent()
+
     fun buildEnforcementScript(
         rate: Float,
         preservePitch: Boolean,
@@ -136,7 +162,7 @@ object YouTubeSpeedScript {
         } else {
             ""
         }
-        return buildBackgroundVisibilityShim() + "\n" + """
+        return buildBackgroundVisibilityShim() + "\n" + buildCleanPlayerCssScript() + "\n" + """
             (function() {
               window.__cadenceTargetRate = $safeRate;
               window.__cadencePreservePitch = $pitchJs;
@@ -150,10 +176,10 @@ object YouTubeSpeedScript {
                   var mp = document.getElementById('movie_player');
                   if (mp) {
                     if (typeof mp.setPlaybackQualityRange === 'function') {
-                      mp.setPlaybackQualityRange('tiny', 'small');
+                      mp.setPlaybackQualityRange('small', 'medium');
                     }
                     if (typeof mp.setPlaybackQuality === 'function') {
-                      mp.setPlaybackQuality('tiny');
+                      mp.setPlaybackQuality('small');
                     }
                     window.__cadenceQualityAppliedFor = location.href;
                   }
@@ -225,6 +251,10 @@ object YouTubeSpeedScript {
                       applyAudioSaverQuality();
                       ensureUnmuted(v);
                     }
+                    reportVideoState(v, true);
+                  });
+                  v.addEventListener('waiting', function() {
+                    reportVideoState(v, true);
                   });
                   v.addEventListener('volumechange', function() {
                     if (window.__cadenceShouldPlay && window.__cadenceNeedsUnmute && (v.muted || v.volume === 0)) {
@@ -232,6 +262,7 @@ object YouTubeSpeedScript {
                     }
                   });
                   v.addEventListener('pause', function() {
+                    reportVideoState(v, true);
                     var inBg = !!window.__cadenceBgMode || (Date.now() - (window.__cadenceLastBgEvent || 0)) < 3500;
                     if (window.__cadenceShouldPlay && inBg && !v.ended) {
                       setTimeout(function() {
@@ -242,6 +273,7 @@ object YouTubeSpeedScript {
                     }
                   });
                   v.addEventListener('ended', function() {
+                    reportVideoState(v, true);
                     if (window.__cadenceRepeatOne) {
                       try {
                         v.currentTime = 0;
@@ -254,14 +286,18 @@ object YouTubeSpeedScript {
                     }
                   });
                 }
+                reportVideoState(v, false);
+              }
+              function reportVideoState(v, force) {
                 // Skip JNI bridge telemetry while app is backgrounded or on non-Player tabs (Queue/Library/Settings)
                 // to prevent unnecessary 2-second Compose full-tree recompositions while browsing the Queue
                 if (!window.__cadenceBgMode && window.__cadenceTelemetryEnabled !== false && window.CadenceBridge && isFinite(v.duration)) {
                   var sec = Math.floor(v.currentTime || 0);
-                  if (sec !== window.__cadenceLastReportedSec || v.paused !== window.__cadenceLastReportedPaused) {
+                  var active = !v.paused && !v.ended && v.readyState >= 3;
+                  if (force || sec !== window.__cadenceLastReportedSec || active !== window.__cadenceLastReportedActive) {
                     window.__cadenceLastReportedSec = sec;
-                    window.__cadenceLastReportedPaused = v.paused;
-                    window.CadenceBridge.reportState(v.currentTime || 0, v.duration || 0, !v.paused, v.playbackRate || 1.0);
+                    window.__cadenceLastReportedActive = active;
+                    window.CadenceBridge.reportState(v.currentTime || 0, v.duration || 0, active, v.playbackRate || 1.0);
                   }
                 }
               }
@@ -348,10 +384,12 @@ class RetainedYouTubeWebViewController(context: Context) {
         runCatching {
             webView.setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_IMPORTANT, false)
         }
-        // Dedicated hardware layer isolates WebView compositing from Compose Surface/LazyColumn redraws
+        // Use LAYER_TYPE_NONE so the hardware-accelerated Window composites Chromium's GL video
+        // directly without allocating an extra offscreen FBO texture copy on every video frame.
         runCatching {
-            webView.setLayerType(View.LAYER_TYPE_HARDWARE, null)
+            webView.setLayerType(View.LAYER_TYPE_NONE, null)
         }
+        webView.setBackgroundColor(android.graphics.Color.BLACK)
         webView.isHorizontalScrollBarEnabled = false
         webView.isVerticalScrollBarEnabled = false
         webView.settings.apply {
@@ -389,7 +427,11 @@ class RetainedYouTubeWebViewController(context: Context) {
 
             override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
                 super.onPageStarted(view, url, favicon)
-                view?.evaluateJavascript(YouTubeSpeedScript.buildBackgroundVisibilityShim(), null)
+                view?.evaluateJavascript(
+                    YouTubeSpeedScript.buildBackgroundVisibilityShim() + "\n" +
+                        YouTubeSpeedScript.buildCleanPlayerCssScript(),
+                    null
+                )
             }
 
             override fun onPageFinished(view: WebView?, url: String?) {
@@ -543,8 +585,7 @@ class RetainedYouTubeWebViewController(context: Context) {
 
     fun attachTo(
         container: ViewGroup,
-        interactive: Boolean = true,
-        miniScaled: Boolean = false
+        interactive: Boolean = true
     ) {
         val desiredFocusability = if (interactive) {
             ViewGroup.FOCUS_AFTER_DESCENDANTS
@@ -554,28 +595,33 @@ class RetainedYouTubeWebViewController(context: Context) {
         if (container.descendantFocusability != desiredFocusability) {
             container.descendantFocusability = desiredFocusability
         }
-        container.clipChildren = true
+        container.clipChildren = false
+        container.clipToOutline = false
 
-        val density = container.resources.displayMetrics.density
-        val desiredScale = if (miniScaled) MINI_PLAYER_WIDTH_DP / FULL_VIEWPORT_WIDTH_DP else 1f
-        val desiredW = if (miniScaled) (FULL_VIEWPORT_WIDTH_DP * density).toInt() else ViewGroup.LayoutParams.MATCH_PARENT
-        val desiredH = if (miniScaled) (FULL_VIEWPORT_HEIGHT_DP * density).toInt() else ViewGroup.LayoutParams.MATCH_PARENT
-
-        if (webView.pivotX != 0f) webView.pivotX = 0f
-        if (webView.pivotY != 0f) webView.pivotY = 0f
-        if (webView.scaleX != desiredScale) webView.scaleX = desiredScale
-        if (webView.scaleY != desiredScale) webView.scaleY = desiredScale
+        // Always keep WebView at native 1.0x scale and MATCH_PARENT (zero GPU FBO rescaling overhead).
+        // Clean full-bleed player CSS ensures 100% of <video> fills the container cleanly at every size.
+        if (webView.scaleX != 1f) webView.scaleX = 1f
+        if (webView.scaleY != 1f) webView.scaleY = 1f
 
         val currentParent = webView.parent as? ViewGroup
         if (currentParent === container) {
             val lp = webView.layoutParams
-            if (lp == null || lp.width != desiredW || lp.height != desiredH) {
-                webView.layoutParams = FrameLayout.LayoutParams(desiredW, desiredH)
+            if (lp == null || lp.width != ViewGroup.LayoutParams.MATCH_PARENT || lp.height != ViewGroup.LayoutParams.MATCH_PARENT) {
+                webView.layoutParams = FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.MATCH_PARENT
+                )
             }
             return
         }
         currentParent?.removeView(webView)
-        container.addView(webView, FrameLayout.LayoutParams(desiredW, desiredH))
+        container.addView(
+            webView,
+            FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT
+            )
+        )
         if (currentPlaying) {
             wakeWebView()
             runCatching {
@@ -599,19 +645,12 @@ class RetainedYouTubeWebViewController(context: Context) {
     }
 
     companion object {
-        const val FULL_VIEWPORT_WIDTH_DP = 320f
-        const val FULL_VIEWPORT_HEIGHT_DP = 180f
-        const val MINI_PLAYER_WIDTH_DP = 112f
-        const val MINI_PLAYER_HEIGHT_DP = 63f
+        const val MINI_PLAYER_WIDTH_DP = 128f
+        const val MINI_PLAYER_HEIGHT_DP = 72f
     }
 }
 
 private class NonInteractiveMiniFrame(context: Context) : FrameLayout(context) {
-    init {
-        clipChildren = true
-        clipToPadding = true
-    }
-
     override fun onInterceptTouchEvent(ev: MotionEvent?): Boolean = true
 
     @SuppressLint("ClickableViewAccessibility")
@@ -624,34 +663,33 @@ fun YouTubeMusicWebPlayerStage(
     isFullscreen: Boolean,
     modifier: Modifier = Modifier
 ) {
-    val containerModifier = if (isFullscreen) {
+    // Do NOT apply Compose .clip(RoundedCornerShape) to AndroidView(WebView):
+    // software/offscreen rounded clipping on a hardware-composited HTML5 video surface causes
+    // CPU-GPU sync stalls and audio dropouts unless fullscreen.
+    val stageModifier = if (isFullscreen) {
         modifier.fillMaxSize()
     } else {
         modifier
-            .heightIn(min = 180.dp, max = 300.dp)
-            .clip(RoundedCornerShape(20.dp))
+            .aspectRatio(16f / 9f)
+            .heightIn(min = 180.dp, max = 320.dp)
     }
 
     Box(
-        modifier = containerModifier,
+        modifier = stageModifier,
         contentAlignment = Alignment.Center
     ) {
         val hostRef = remember(controller) { arrayOfNulls<FrameLayout>(1) }
         AndroidView(
-            modifier = if (isFullscreen) {
-                Modifier.fillMaxSize()
-            } else {
-                Modifier.aspectRatio(16f / 9f, matchHeightConstraintsFirst = true)
-            },
+            modifier = Modifier.fillMaxSize(),
             factory = { ctx ->
                 FrameLayout(ctx).also { frame ->
                     hostRef[0] = frame
-                    controller.attachTo(frame, interactive = true, miniScaled = false)
+                    controller.attachTo(frame, interactive = true)
                 }
             },
             update = { frame ->
                 hostRef[0] = frame
-                controller.attachTo(frame, interactive = true, miniScaled = false)
+                controller.attachTo(frame, interactive = true)
             }
         )
         DisposableEffect(controller) {
@@ -663,10 +701,10 @@ fun YouTubeMusicWebPlayerStage(
 }
 
 /**
- * Visible, un-occluded foreground mini-player video stage (112x63dp 16:9) docked above the
- * bottom navigation bar on Queue/Library/Settings tabs. Keeps the WebView at full 320x180dp
- * layout dimensions scaled cleanly on the GPU so Android/Chromium never occludes or throttles
- * the active YouTube audio/video compositor while browsing the queue.
+ * Visible, unclipped foreground mini-player video stage (128x72dp 16:9, native 1.0x scale)
+ * docked above the bottom navigation bar on Queue/Library/Settings tabs. Combined with
+ * full-bleed player CSS, 100% of the <video> surface stays visible with zero offscreen FBO
+ * scaling or rounded-clip compositor stalls.
  */
 @Composable
 fun YouTubeMiniPlayerStage(
@@ -677,17 +715,16 @@ fun YouTubeMiniPlayerStage(
     AndroidView(
         modifier = modifier
             .width(RetainedYouTubeWebViewController.MINI_PLAYER_WIDTH_DP.dp)
-            .height(RetainedYouTubeWebViewController.MINI_PLAYER_HEIGHT_DP.dp)
-            .clip(RoundedCornerShape(12.dp)),
+            .height(RetainedYouTubeWebViewController.MINI_PLAYER_HEIGHT_DP.dp),
         factory = { ctx ->
             NonInteractiveMiniFrame(ctx).also { frame ->
                 hostRef[0] = frame
-                controller.attachTo(frame, interactive = false, miniScaled = true)
+                controller.attachTo(frame, interactive = false)
             }
         },
         update = { frame ->
             hostRef[0] = frame
-            controller.attachTo(frame, interactive = false, miniScaled = true)
+            controller.attachTo(frame, interactive = false)
         }
     )
     DisposableEffect(controller) {
@@ -712,12 +749,12 @@ fun BackgroundYouTubeHost(
         factory = { ctx ->
             FrameLayout(ctx).also { frame ->
                 hostRef[0] = frame
-                controller.attachTo(frame, interactive = false, miniScaled = false)
+                controller.attachTo(frame, interactive = false)
             }
         },
         update = { frame ->
             hostRef[0] = frame
-            controller.attachTo(frame, interactive = false, miniScaled = false)
+            controller.attachTo(frame, interactive = false)
         }
     )
     DisposableEffect(controller) {

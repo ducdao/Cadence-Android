@@ -34,6 +34,7 @@ data class CadenceUiState(
     val activePlaylistId: String? = null,
     val activeTrackId: String? = null,
     val isPlaying: Boolean = false,
+    val isYouTubeActivelyPlaying: Boolean = false,
     val positionSeconds: Int = 0,
     val durationSeconds: Int = 0,
     val appliedWebRate: Float? = null,
@@ -58,6 +59,13 @@ data class CadenceUiState(
     val activeTrack: Track?
         get() = activePlaylist?.tracks?.firstOrNull { it.id == activeTrackId }
             ?: activePlaylist?.tracks?.firstOrNull()
+
+    val isAudioActivelyPlaying: Boolean
+        get() = when (activeTrack?.source) {
+            TrackSource.YOUTUBE_MUSIC -> isPlaying && isYouTubeActivelyPlaying
+            TrackSource.LOCAL_AUDIO -> isPlaying
+            null -> false
+        }
 
     fun tempoFor(track: Track): TempoCalculation =
         TempoEngine.calculate(track.originalBpm, track.durationSeconds, settings)
@@ -529,6 +537,7 @@ class CadenceViewModel(
         _uiState.update {
             it.copy(
                 activeTrackId = track.id,
+                isYouTubeActivelyPlaying = false,
                 positionSeconds = 0,
                 durationSeconds = track.durationSeconds,
                 appliedWebRate = null
@@ -600,7 +609,7 @@ class CadenceViewModel(
         positionTickerJob?.cancel()
         positionTickerJob = null
         val state = _uiState.value
-        _uiState.update { it.copy(isPlaying = false) }
+        _uiState.update { it.copy(isPlaying = false, isYouTubeActivelyPlaying = false) }
         val track = state.activeTrack
         if (track != null) {
             val calc = state.tempoFor(track)
@@ -642,8 +651,10 @@ class CadenceViewModel(
             it.copy(
                 positionSeconds = positionSec,
                 durationSeconds = if (durationSec > 0) durationSec else it.durationSeconds,
-                // Do not flip isPlaying to false on transient WebView buffering stalls
+                // Do not flip isPlaying to false on transient WebView buffering stalls,
+                // but track live video audio state accurately for the waveform visualizer.
                 isPlaying = it.isPlaying || playing,
+                isYouTubeActivelyPlaying = playing,
                 appliedWebRate = appliedRate
             )
         }
@@ -683,6 +694,7 @@ class CadenceViewModel(
             it.copy(
                 activeTrackId = track.id,
                 isPlaying = true,
+                isYouTubeActivelyPlaying = false,
                 positionSeconds = 0,
                 durationSeconds = track.durationSeconds,
                 errorMessage = null
@@ -742,7 +754,7 @@ class CadenceViewModel(
         positionTickerJob?.cancel()
         positionTickerJob = null
         onForegroundServiceStop()
-        _uiState.update { it.copy(isPlaying = false, positionSeconds = 0) }
+        _uiState.update { it.copy(isPlaying = false, isYouTubeActivelyPlaying = false, positionSeconds = 0) }
     }
 
     private fun notifyService(track: Track, settings: CadenceSettings, speed: Float, playing: Boolean) {

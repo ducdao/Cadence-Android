@@ -180,7 +180,7 @@ fun CadencePlayerDeckPane(
 
                     ExpressiveCadencePulseBar(
                         targetBpm = state.settings.targetBpm,
-                        isPlaying = state.isPlaying
+                        isPlaying = state.isAudioActivelyPlaying
                     )
 
                     // Quick expressive toggle pills (>= 48dp both visually and in touch bounds)

@@ -33,6 +33,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.systemBars
 import androidx.compose.foundation.layout.systemGestures
 import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.width
@@ -116,6 +117,7 @@ import com.droid.cadence.domain.tempo.TempoEngine
 import com.droid.cadence.player.BackgroundYouTubeHost
 import com.droid.cadence.player.RetainedYouTubeWebViewController
 import com.droid.cadence.player.YouTubeMiniPlayerStage
+import com.droid.cadence.player.YouTubeMusicWebPlayerStage
 import com.droid.cadence.ui.components.CadencePrintHelper
 import com.droid.cadence.ui.components.CadenceTooltipIconButton
 import com.droid.cadence.ui.components.DraggableSplitDivider
@@ -232,6 +234,36 @@ fun CadenceApp(
                 state = state,
                 onTogglePlayPause = viewModel::togglePlayPause
             )
+        }
+        return
+    }
+
+    // Expanded YouTube player stage — keeps status bar at top and gesture nav at bottom clearly visible
+    if (isFullscreen && webViewController != null && activeTrackForWeb?.source == TrackSource.YOUTUBE_MUSIC) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(androidx.compose.ui.graphics.Color.Black)
+                .windowInsetsPadding(WindowInsets.systemBars)
+        ) {
+            YouTubeMusicWebPlayerStage(
+                controller = webViewController,
+                isFullscreen = true,
+                modifier = Modifier.fillMaxSize()
+            )
+            FilledTonalButton(
+                onClick = onToggleFullscreen,
+                shape = CircleShape,
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(16.dp)
+                    .minimumInteractiveComponentSize()
+                    .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                    .testTag("exit_fullscreen_button")
+                    .pointerHoverIcon(PointerIcon.Hand)
+            ) {
+                Text("Exit Fullscreen", maxLines = 1, softWrap = false)
+            }
         }
         return
     }
@@ -1377,8 +1409,8 @@ private fun CadenceSettingsPane(
             )
 
             SettingsToggleRow(
-                title = "Audio-Saver Video Quality (144p)",
-                subtitle = "Lowers YouTube video resolution to 144p while keeping full audio quality to save battery and data.",
+                title = "Audio-Saver Video Quality (240p)",
+                subtitle = "Lowers YouTube video resolution to 240p while keeping smooth audio quality to save battery and data.",
                 checked = state.settings.audioSaverMode,
                 onCheckedChange = onToggleAudioSaver
             )

@@ -2,6 +2,23 @@
 
 All notable changes to **Cadence** are documented in this file.
 
+## [v1.8.2] (versionCode 21) — 2026-12-21
+### Fixed / Changed
+- **Live-audio-only soundwave**: Wired `ExpressiveCadencePulseBar` to `isAudioActivelyPlaying` (reporting `!v.paused && !v.ended && v.readyState >= 3` immediately on `playing`, `pause`, `waiting`, and `ended` events) with a lightweight ~20fps animation loop so the waveform only animates when music is genuinely playing.
+
+## [v1.8.1] (versionCode 20) — 2026-12-21
+### Fixed
+- Kept the phone's top status bar and bottom gesture navigation bar permanently visible with high-contrast light/dark icons across all modes (including the expanded YouTube player view).
+
+## [v1.8.0] (versionCode 19) — 2026-12-21
+### Fixed / Improved
+- **Smooth audio in all player sizes**: Injected full-bleed player-only CSS (`100vw × 100vh`, hiding `m.youtube.com`'s topbar, comments, and related shelves) so 100% of `<video>` stays inside the viewport even in compact and mini-player stages.
+- Removed Compose `.clip(RoundedCornerShape)` and offscreen `LAYER_TYPE_HARDWARE` / `scaleX` FBO overhead on `AndroidView(WebView)`, upgraded Audio-Saver quality floor to reliable `240p` (`small`), and added a true expanded YouTube player view.
+
+## [v1.7.1] (versionCode 18) — 2026-12-21
+### Changed
+- Fresh verified debug build (`Cadence-1.7.1-DEBUG.apk`).
+
 ## [v1.7.0] (versionCode 17) — 2026-12-21
 ### Added
 - **Customizable Queue BPM Presets** in Settings: add custom quick-select BPM buttons (120–210 BPM, up to 10 presets), tap any preset pill to remove it, or reset back to defaults (`150, 160, 170, 180, 190`).

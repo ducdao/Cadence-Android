@@ -2,12 +2,6 @@ package com.droid.cadence.ui.components
 
 import android.content.Context
 import android.os.PowerManager
-import androidx.compose.animation.core.LinearEasing
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectDragGestures
@@ -36,11 +30,16 @@ import androidx.compose.material3.TooltipDefaults
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.material3.rememberTooltipState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -218,20 +217,18 @@ fun ExpressiveCadencePulseBar(
     val shouldAnimate = isPlaying && lifecycleState.isAtLeast(Lifecycle.State.RESUMED) && !isPowerSave
 
     val beatDurationMs = (60_000 / targetBpm.coerceIn(100, 220)).coerceIn(240, 700)
-    val phase = if (shouldAnimate) {
-        val transition = rememberInfiniteTransition(label = "cadencePulse")
-        val animated by transition.animateFloat(
-            initialValue = 0f,
-            targetValue = 1f,
-            animationSpec = infiniteRepeatable(
-                animation = tween(durationMillis = beatDurationMs, easing = LinearEasing),
-                repeatMode = RepeatMode.Restart
-            ),
-            label = "beatPhase"
-        )
-        animated
-    } else {
-        0.25f
+    var phase by remember { mutableFloatStateOf(0.25f) }
+    LaunchedEffect(shouldAnimate, beatDurationMs) {
+        if (!shouldAnimate) {
+            phase = 0.25f
+            return@LaunchedEffect
+        }
+        val frameMs = 50L // Smooth lightweight ~20fps so Compose never fights WebView audio/video compositing
+        val step = frameMs.toFloat() / beatDurationMs.toFloat()
+        while (isActive) {
+            phase = (phase + step) % 1f
+            delay(frameMs)
+        }
     }
 
     val primary = MaterialTheme.colorScheme.primary
