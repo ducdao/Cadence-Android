@@ -217,6 +217,47 @@ class CadenceViewModel(
         setRepeatMode(next)
     }
 
+    fun addCadencePreset(bpm: Int) {
+        if (bpm !in CadenceSettings.MIN_PRESET_BPM..CadenceSettings.MAX_PRESET_BPM) {
+            _uiState.update {
+                it.copy(errorMessage = "Enter a BPM between ${CadenceSettings.MIN_PRESET_BPM} and ${CadenceSettings.MAX_PRESET_BPM}.")
+            }
+            return
+        }
+        val current = _uiState.value.settings
+        if (bpm in current.cadencePresets) {
+            _uiState.update { it.copy(statusMessage = "$bpm BPM is already in your Queue presets.") }
+            return
+        }
+        if (current.cadencePresets.size >= CadenceSettings.MAX_PRESET_COUNT) {
+            _uiState.update {
+                it.copy(statusMessage = "Maximum ${CadenceSettings.MAX_PRESET_COUNT} Queue presets reached — tap one to remove it first.")
+            }
+            return
+        }
+        val next = CadenceSettings.sanitizePresets(current.cadencePresets + bpm)
+        applySettingsUpdate(current.copy(cadencePresets = next))
+        _uiState.update { it.copy(statusMessage = "Added $bpm BPM to Queue presets.") }
+    }
+
+    fun removeCadencePreset(bpm: Int) {
+        val current = _uiState.value.settings
+        if (current.cadencePresets.size <= 1) {
+            _uiState.update { it.copy(statusMessage = "Keep at least one BPM preset on the Queue tab.") }
+            return
+        }
+        val next = current.cadencePresets.filterNot { it == bpm }
+        if (next.size == current.cadencePresets.size) return
+        applySettingsUpdate(current.copy(cadencePresets = next))
+        _uiState.update { it.copy(statusMessage = "Removed $bpm BPM preset.") }
+    }
+
+    fun resetCadencePresets() {
+        val current = _uiState.value.settings
+        applySettingsUpdate(current.copy(cadencePresets = CadenceSettings.DEFAULT_CADENCE_PRESETS))
+        _uiState.update { it.copy(statusMessage = "Reset Queue BPM presets to defaults.") }
+    }
+
     private fun applySettingsUpdate(newSettings: CadenceSettings) {
         _uiState.update { it.copy(settings = newSettings) }
         metronome.updateBpm(newSettings.targetBpm)

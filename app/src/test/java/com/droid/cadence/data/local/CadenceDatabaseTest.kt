@@ -64,7 +64,8 @@ class CadenceDatabaseTest {
             maxSpeed = 1.55f,
             metronomeEnabled = true,
             repeatMode = RepeatMode.REPEAT_ONE,
-            audioSaverMode = true
+            audioSaverMode = true,
+            cadencePresets = listOf(155, 168, 175, 185)
         )
         db.saveSettings(customSettings)
         assertEquals(customSettings, db.loadSettings())
@@ -94,6 +95,7 @@ class CadenceDatabaseTest {
             val count = db2.importSnapshotJson(json)
             assertEquals(1, count)
             assertEquals(176, db2.loadSettings().targetBpm)
+            assertEquals(listOf(155, 168, 175, 185), db2.loadSettings().cadencePresets)
             assertEquals(2, db2.loadPlaylists()[0].tracks.size)
         } finally {
             db2.close()

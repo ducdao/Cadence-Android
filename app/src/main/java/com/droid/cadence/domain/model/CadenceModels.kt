@@ -34,8 +34,38 @@ data class CadenceSettings(
     val maxSpeed: Float = 1.60f,
     val metronomeEnabled: Boolean = false,
     val repeatMode: RepeatMode = RepeatMode.REPEAT_ALL,
-    val audioSaverMode: Boolean = true
-)
+    val audioSaverMode: Boolean = true,
+    val cadencePresets: List<Int> = DEFAULT_CADENCE_PRESETS
+) {
+    companion object {
+        const val MIN_PRESET_BPM = 120
+        const val MAX_PRESET_BPM = 210
+        const val MAX_PRESET_COUNT = 10
+        val DEFAULT_CADENCE_PRESETS = listOf(150, 160, 170, 180, 190)
+        const val DEFAULT_PRESETS_CSV = "150,160,170,180,190"
+
+        fun sanitizePresets(raw: List<Int>): List<Int> {
+            val cleaned = raw
+                .asSequence()
+                .filter { it in MIN_PRESET_BPM..MAX_PRESET_BPM }
+                .distinct()
+                .sorted()
+                .take(MAX_PRESET_COUNT)
+                .toList()
+            return cleaned.ifEmpty { DEFAULT_CADENCE_PRESETS }
+        }
+
+        fun parsePresetsCsv(csv: String?): List<Int> {
+            if (csv.isNullOrBlank()) return DEFAULT_CADENCE_PRESETS
+            val parsed = csv.split(",")
+                .mapNotNull { it.trim().toIntOrNull() }
+            return sanitizePresets(parsed)
+        }
+
+        fun formatPresetsCsv(presets: List<Int>): String =
+            sanitizePresets(presets).joinToString(",")
+    }
+}
 
 data class TempoCalculation(
     val playbackRate: Float,

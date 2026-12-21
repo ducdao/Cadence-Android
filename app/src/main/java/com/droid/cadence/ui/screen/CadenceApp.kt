@@ -13,6 +13,8 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -56,6 +58,7 @@ import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.NavigationRail
 import androidx.compose.material3.NavigationRailItem
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SnackbarHost
@@ -63,6 +66,7 @@ import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -80,8 +84,13 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draganddrop.DragAndDropEvent
 import androidx.compose.ui.draganddrop.DragAndDropTarget
 import androidx.compose.ui.draganddrop.toAndroidDragEvent
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.isCtrlPressed
@@ -552,6 +561,10 @@ fun CadenceApp(
                                     onToggleMetronome = viewModel::toggleMetronome,
                                     onToggleRepeatSong = viewModel::toggleRepeatSong,
                                     onToggleAudioSaver = viewModel::toggleAudioSaverMode,
+                                    onAddCadencePreset = viewModel::addCadencePreset,
+                                    onRemoveCadencePreset = viewModel::removeCadencePreset,
+                                    onResetCadencePresets = viewModel::resetCadencePresets,
+                                    onSettingsTextFocusChanged = { isTextInputFocused = it },
                                     onOpenAudioDevicePicker = {
                                         viewModel.refreshAudioDevices()
                                         audioDeviceDialogOpen = true
@@ -747,6 +760,10 @@ fun CadenceApp(
                                                 onToggleMetronome = viewModel::toggleMetronome,
                                                 onToggleRepeatSong = viewModel::toggleRepeatSong,
                                                 onToggleAudioSaver = viewModel::toggleAudioSaverMode,
+                                    onAddCadencePreset = viewModel::addCadencePreset,
+                                    onRemoveCadencePreset = viewModel::removeCadencePreset,
+                                    onResetCadencePresets = viewModel::resetCadencePresets,
+                                    onSettingsTextFocusChanged = { isTextInputFocused = it },
                                                 onOpenAudioDevicePicker = {
                                                     viewModel.refreshAudioDevices()
                                                     audioDeviceDialogOpen = true
@@ -867,6 +884,10 @@ fun CadenceApp(
                                                     onToggleMetronome = viewModel::toggleMetronome,
                                                     onToggleRepeatSong = viewModel::toggleRepeatSong,
                                                     onToggleAudioSaver = viewModel::toggleAudioSaverMode,
+                                    onAddCadencePreset = viewModel::addCadencePreset,
+                                    onRemoveCadencePreset = viewModel::removeCadencePreset,
+                                    onResetCadencePresets = viewModel::resetCadencePresets,
+                                    onSettingsTextFocusChanged = { isTextInputFocused = it },
                                                     onOpenAudioDevicePicker = {
                                                         viewModel.refreshAudioDevices()
                                                         audioDeviceDialogOpen = true
@@ -1183,6 +1204,7 @@ private fun CadenceLibraryPane(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun CadenceSettingsPane(
     state: CadenceUiState,
@@ -1192,6 +1214,10 @@ private fun CadenceSettingsPane(
     onToggleMetronome: (Boolean) -> Unit,
     onToggleRepeatSong: () -> Unit,
     onToggleAudioSaver: (Boolean) -> Unit,
+    onAddCadencePreset: (Int) -> Unit,
+    onRemoveCadencePreset: (Int) -> Unit,
+    onResetCadencePresets: () -> Unit,
+    onSettingsTextFocusChanged: (Boolean) -> Unit,
     onOpenAudioDevicePicker: () -> Unit,
     onPrintPaceSheet: () -> Unit,
     onExportSnapshot: () -> Unit,
@@ -1201,6 +1227,16 @@ private fun CadenceSettingsPane(
     modifier: Modifier = Modifier
 ) {
     val scroll = rememberScrollState()
+    var presetBpmDraft by rememberSaveable { mutableStateOf("") }
+    val submitPreset: () -> Unit = {
+        val parsed = presetBpmDraft.trim().toIntOrNull()
+        if (parsed != null) {
+            onAddCadencePreset(parsed)
+            if (parsed in 120..210) {
+                presetBpmDraft = ""
+            }
+        }
+    }
     Surface(
         shape = RoundedCornerShape(24.dp),
         color = MaterialTheme.colorScheme.surfaceContainerLowest,
@@ -1214,6 +1250,117 @@ private fun CadenceSettingsPane(
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
             Text(text = "Cadence Settings", style = MaterialTheme.typography.titleLarge)
+
+            // Customizable Queue BPM Presets card
+            Surface(
+                shape = RoundedCornerShape(16.dp),
+                color = MaterialTheme.colorScheme.surfaceContainerHigh
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Queue BPM Presets",
+                                style = MaterialTheme.typography.titleSmall
+                            )
+                            Text(
+                                text = "Tap a preset to remove it, or add custom BPMs (120–210) shown at the top of the Queue tab.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        TextButton(
+                            onClick = onResetCadencePresets,
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                                .testTag("reset_presets_button")
+                                .pointerHoverIcon(PointerIcon.Hand)
+                        ) {
+                            Text("Reset", maxLines = 1, softWrap = false)
+                        }
+                    }
+
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        state.settings.cadencePresets.forEach { preset ->
+                            val canRemove = state.settings.cadencePresets.size > 1
+                            Surface(
+                                onClick = { if (canRemove) onRemoveCadencePreset(preset) },
+                                shape = CircleShape,
+                                color = MaterialTheme.colorScheme.primaryContainer,
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .defaultMinSize(minWidth = 56.dp, minHeight = 48.dp)
+                                    .testTag("settings_preset_$preset")
+                                    .pointerHoverIcon(PointerIcon.Hand)
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Text(
+                                        text = if (canRemove) "$preset ×" else "$preset",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                        maxLines = 1,
+                                        softWrap = false
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        OutlinedTextField(
+                            value = presetBpmDraft,
+                            onValueChange = { input ->
+                                presetBpmDraft = input.filter { it.isDigit() }.take(3)
+                            },
+                            placeholder = { Text("Add BPM (120–210)") },
+                            singleLine = true,
+                            keyboardOptions = KeyboardOptions(
+                                keyboardType = KeyboardType.Number,
+                                imeAction = ImeAction.Done
+                            ),
+                            keyboardActions = KeyboardActions(onDone = { submitPreset() }),
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("add_preset_bpm_field")
+                                .onFocusChanged { onSettingsTextFocusChanged(it.isFocused) }
+                        )
+                        Button(
+                            onClick = submitPreset,
+                            enabled = presetBpmDraft.toIntOrNull() in 120..210,
+                            shape = CircleShape,
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .defaultMinSize(minWidth = 64.dp, minHeight = 52.dp)
+                                .testTag("add_preset_bpm_button")
+                                .pointerHoverIcon(PointerIcon.Hand)
+                        ) {
+                            Text("Add", maxLines = 1, softWrap = false)
+                        }
+                    }
+                }
+            }
 
             SettingsToggleRow(
                 title = "Smart Half/Double-Time Match",

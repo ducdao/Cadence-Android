@@ -70,7 +70,8 @@ class CadenceDatabaseHelper(
                 max_speed REAL NOT NULL,
                 metronome_enabled INTEGER NOT NULL,
                 repeat_mode TEXT NOT NULL DEFAULT 'REPEAT_ALL',
-                audio_saver_mode INTEGER NOT NULL DEFAULT 1
+                audio_saver_mode INTEGER NOT NULL DEFAULT 1,
+                cadence_presets TEXT NOT NULL DEFAULT '${CadenceSettings.DEFAULT_PRESETS_CSV}'
             )
             """.trimIndent()
         )
@@ -93,6 +94,9 @@ class CadenceDatabaseHelper(
         if (oldVersion < 4) {
             db.execSQL("ALTER TABLE settings ADD COLUMN audio_saver_mode INTEGER NOT NULL DEFAULT 1")
         }
+        if (oldVersion < 5) {
+            db.execSQL("ALTER TABLE settings ADD COLUMN cadence_presets TEXT NOT NULL DEFAULT '${CadenceSettings.DEFAULT_PRESETS_CSV}'")
+        }
     }
 
     fun loadSettings(): CadenceSettings {
@@ -107,6 +111,12 @@ class CadenceDatabaseHelper(
             }
             val saverCol = c.getColumnIndex("audio_saver_mode")
             val audioSaver = if (saverCol >= 0) c.getInt(saverCol) != 0 else true
+            val presetsCol = c.getColumnIndex("cadence_presets")
+            val presets = if (presetsCol >= 0) {
+                CadenceSettings.parsePresetsCsv(c.getString(presetsCol))
+            } else {
+                CadenceSettings.DEFAULT_CADENCE_PRESETS
+            }
             return CadenceSettings(
                 targetBpm = c.getInt(c.getColumnIndexOrThrow("target_bpm")),
                 smartHarmonicMatch = c.getInt(c.getColumnIndexOrThrow("smart_harmonic_match")) != 0,
@@ -115,7 +125,8 @@ class CadenceDatabaseHelper(
                 maxSpeed = c.getFloat(c.getColumnIndexOrThrow("max_speed")),
                 metronomeEnabled = c.getInt(c.getColumnIndexOrThrow("metronome_enabled")) != 0,
                 repeatMode = repeatMode,
-                audioSaverMode = audioSaver
+                audioSaverMode = audioSaver,
+                cadencePresets = presets
             )
         }
     }
@@ -131,6 +142,7 @@ class CadenceDatabaseHelper(
             put("metronome_enabled", if (settings.metronomeEnabled) 1 else 0)
             put("repeat_mode", settings.repeatMode.name)
             put("audio_saver_mode", if (settings.audioSaverMode) 1 else 0)
+            put("cadence_presets", CadenceSettings.formatPresetsCsv(settings.cadencePresets))
         }
         writableDatabase.insertWithOnConflict("settings", null, values, SQLiteDatabase.CONFLICT_REPLACE)
     }
@@ -309,6 +321,7 @@ class CadenceDatabaseHelper(
                 put("metronomeEnabled", settings.metronomeEnabled)
                 put("repeatMode", settings.repeatMode.name)
                 put("audioSaverMode", settings.audioSaverMode)
+                put("cadencePresets", JSONArray(settings.cadencePresets))
             }
         )
         val playlistsArr = JSONArray()
@@ -350,6 +363,12 @@ class CadenceDatabaseHelper(
     fun importSnapshotJson(json: String): Int {
         val root = JSONObject(json)
         root.optJSONObject("settings")?.let { s ->
+            val presetsArr = s.optJSONArray("cadencePresets")
+            val parsedPresets = if (presetsArr != null) {
+                (0 until presetsArr.length()).mapNotNull { idx -> presetsArr.optInt(idx, -1).takeIf { it > 0 } }
+            } else {
+                CadenceSettings.DEFAULT_CADENCE_PRESETS
+            }
             saveSettings(
                 CadenceSettings(
                     targetBpm = s.optInt("targetBpm", 170),
@@ -360,7 +379,8 @@ class CadenceDatabaseHelper(
                     metronomeEnabled = s.optBoolean("metronomeEnabled", false),
                     repeatMode = runCatching { RepeatMode.valueOf(s.optString("repeatMode", "REPEAT_ALL")) }
                         .getOrDefault(RepeatMode.REPEAT_ALL),
-                    audioSaverMode = s.optBoolean("audioSaverMode", true)
+                    audioSaverMode = s.optBoolean("audioSaverMode", true),
+                    cadencePresets = CadenceSettings.sanitizePresets(parsedPresets)
                 )
             )
         }
@@ -411,6 +431,6 @@ class CadenceDatabaseHelper(
 
     companion object {
         private const val DB_NAME = "cadence.db"
-        private const val DB_VERSION = 4
+        private const val DB_VERSION = 5
     }
 }

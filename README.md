@@ -23,7 +23,7 @@
 ## Features
 
 ### Dynamic Running Cadence Engine
-- **Customizable Target BPM (120–210 BPM)**: Pick quick presets (`150`, `160`, `170`, `180`, `190`) or fine-tune step-by-step in real time.
+- **Customizable Target BPM (120–210 BPM)**: Customize which quick preset buttons appear at the top of the Queue tab in **Settings** (defaults: `150`, `160`, `170`, `180`, `190`) or fine-tune step-by-step in real time.
 - **Smart Half-Time / Double-Time Matching**: Automatically locks half-time or double-time songs naturally (for example, an `85 BPM` song locks to `170 BPM` at `1.00×` instead of sounding rushed at `2.00×`), with a toggle for **Strict Direct** scaling.
 - **Pitch Preservation**: Keeps vocals sounding natural while speeding up or slowing down playback.
 - **Configurable Speed Bounds & Adjusted Run Time**: Set custom min/max playback multipliers and see the recalculated total duration of your playlist at your target pace.
@@ -65,13 +65,13 @@ Download the latest `Cadence-<version>-DEBUG.apk` from [Releases / Tags](https:/
 | 3. Open APK & Install | 4. Confirm Play Protect *(if shown)* |
 | :---: | :---: |
 | <img src="docs/screenshots/install-step-3-install-apk.png" alt="Step 3: Open Cadence APK in Downloads and tap Install" width="300" /> | <img src="docs/screenshots/install-step-4-play-protect.png" alt="Step 4: Tap More details then Install anyway on Play Protect prompt" width="300" /> |
-| Open **Files → Downloads**, tap `Cadence-1.6.4-DEBUG.apk`, and tap **Install**. | If Play Protect flags the local debug key, tap **More details → Install anyway**. |
+| Open **Files → Downloads**, tap `Cadence-1.7.0-DEBUG.apk`, and tap **Install**. | If Play Protect flags the local debug key, tap **More details → Install anyway**. |
 
 > **After installing**: Allow **Notifications** on first launch for lock-screen controls. You can re-enable **Advanced Protection** and turn off **Install unknown apps** right afterward.
 
 **Or install in one command via ADB** *(with USB/Wireless Debugging enabled and Advanced Protection paused)*:
 ```bash
-adb install -r Cadence-1.6.4-DEBUG.apk
+adb install -r Cadence-1.7.0-DEBUG.apk
 ```
 
 ---
@@ -100,4 +100,4 @@ adb install -r Cadence-1.6.4-DEBUG.apk
 
 ## Changelog
 
-See [CHANGELOG.md](CHANGELOG.md) for the full version history from `v1.0.0` to `v1.6.4`.
+See [CHANGELOG.md](CHANGELOG.md) for the full version history from `v1.0.0` to `v1.7.0`.

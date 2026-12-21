@@ -2,6 +2,11 @@
 
 All notable changes to **Cadence** are documented in this file.
 
+## [v1.7.0] (versionCode 17) — 2026-12-21
+### Added
+- **Customizable Queue BPM Presets** in Settings: add custom quick-select BPM buttons (120–210 BPM, up to 10 presets), tap any preset pill to remove it, or reset back to defaults (`150, 160, 170, 180, 190`).
+- Persisted custom presets in SQLite (`DB_VERSION` 4 → 5 migration) and JSON snapshot export/import backups, updating the Queue tab's top preset row live.
+
 ## [v1.6.4] (versionCode 16) — 2026-12-21
 ### Changed
 - Automatically include app version in debug APK filenames (`Cadence-<versionName>-DEBUG.apk`, e.g., `Cadence-1.6.4-DEBUG.apk`).

@@ -466,4 +466,44 @@ class CadenceAdaptiveUiTest {
             .orEmpty()
         assertEquals("Expected URL draft to be cleared after successful import", "", urlText)
     }
+
+    @Test
+    @Config(qualifiers = "w360dp-h800dp")
+    fun settingsCustomizeQueuePresets_updatesTopBpmPillsOnQueueTab() {
+        val vm = createViewModel()
+        composeRule.setContent {
+            CadenceTheme {
+                CadenceApp(
+                    viewModel = vm,
+                    windowLayoutInfo = null,
+                    isInPictureInPicture = false,
+                    isFullscreen = false,
+                    onToggleFullscreen = {},
+                    onPickLocalAudio = {},
+                    onExportSnapshot = {},
+                    onImportSnapshot = {},
+                    onOpenNewWindow = {},
+                    onOpenExternalYouTube = {},
+                    onCopyDroppedUri = {}
+                )
+            }
+        }
+        composeRule.waitForIdle()
+
+        // Navigate to Settings, remove 150 and add 175
+        composeRule.onNodeWithTag("nav_settings").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("settings_preset_150").assertIsDisplayed().performClick()
+        composeRule.onNodeWithTag("add_preset_bpm_field").performTextInput("175")
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("add_preset_bpm_button").performClick()
+        composeRule.waitForIdle()
+        assertAllClickablesAtLeast48Dp()
+
+        // Return to Queue tab and verify 175 appears and 150 is gone
+        composeRule.onNodeWithTag("nav_queue").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("preset_175").assertIsDisplayed()
+        assertEquals(0, composeRule.onAllNodesWithTag("preset_150").fetchSemanticsNodes().size)
+    }
 }

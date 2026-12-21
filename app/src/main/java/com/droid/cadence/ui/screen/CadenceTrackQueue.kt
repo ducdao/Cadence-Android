@@ -89,8 +89,6 @@ import com.droid.cadence.ui.icons.CadenceIcons
 import com.droid.cadence.ui.state.CadenceUiState
 import kotlin.math.roundToInt
 
-private val CADENCE_PRESETS = listOf(150, 160, 170, 180, 190)
-
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun CadenceTrackQueuePane(
@@ -298,7 +296,7 @@ fun CadenceTrackQueuePane(
                             }
                         }
                     }
-                    items(CADENCE_PRESETS, key = { it }) { preset ->
+                    items(state.settings.cadencePresets, key = { it }) { preset ->
                         val selected = state.settings.targetBpm == preset
                         Surface(
                             onClick = { onUpdateTargetBpm(preset) },

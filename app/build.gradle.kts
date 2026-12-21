@@ -5,7 +5,7 @@ plugins {
     alias(libs.plugins.compose.compiler)
 }
 
-val appVersionName = "1.6.4"
+val appVersionName = "1.7.0"
 
 base {
     archivesName.set("Cadence-$appVersionName")
@@ -19,7 +19,7 @@ android {
         applicationId = "com.droid.cadence"
         minSdk = 26
         targetSdk = 36
-        versionCode = 16
+        versionCode = 17
         versionName = appVersionName
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"

@@ -123,6 +123,32 @@ class CadenceViewModelTest {
     }
 
     @Test
+    fun customizeCadencePresets_addsRemovesSortsAndResets() = runTest {
+        val vm = CadenceViewModel(fakeRepo, fakeAudio, fakeMetronome, enablePositionTicker = false)
+        advanceUntilIdle()
+
+        assertEquals(listOf(150, 160, 170, 180, 190), vm.uiState.value.settings.cadencePresets)
+
+        vm.addCadencePreset(175)
+        advanceUntilIdle()
+        assertEquals(listOf(150, 160, 170, 175, 180, 190), vm.uiState.value.settings.cadencePresets)
+
+        vm.removeCadencePreset(150)
+        advanceUntilIdle()
+        assertEquals(listOf(160, 170, 175, 180, 190), vm.uiState.value.settings.cadencePresets)
+
+        // Cannot remove the very last preset
+        listOf(160, 170, 180, 190).forEach { vm.removeCadencePreset(it) }
+        vm.removeCadencePreset(175)
+        advanceUntilIdle()
+        assertEquals(listOf(175), vm.uiState.value.settings.cadencePresets)
+
+        vm.resetCadencePresets()
+        advanceUntilIdle()
+        assertEquals(CadenceSettings.DEFAULT_CADENCE_PRESETS, vm.uiState.value.settings.cadencePresets)
+    }
+
+    @Test
     fun multiSelectAndReorderTracks_updatesPlaylistOrderAndDeletion() = runTest {
         val vm = CadenceViewModel(fakeRepo, fakeAudio, fakeMetronome)
         advanceUntilIdle()
