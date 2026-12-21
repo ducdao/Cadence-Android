@@ -100,6 +100,11 @@ class TempoEngineTest {
     }
 
     @Test
+    fun defaultSettings_maxSpeedIs175() {
+        assertEquals(1.75f, CadenceSettings().maxSpeed, 0.001f)
+    }
+
+    @Test
     fun calculate_unknownBpm_returnsUnsetNeutralRate() {
         val settings = CadenceSettings(targetBpm = 170)
         val result = TempoEngine.calculate(

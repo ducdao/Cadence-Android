@@ -355,4 +355,58 @@ class YouTubePlaylistParserTest {
         )
         assertNull("Must reject unrelated song from iTunes fallback", preview)
     }
+
+    @Test
+    fun yoasobiMonster170Bpm_urlExtractionQueriesAndCjkMatchingWorkAccurately() {
+        val url = "https://www.youtube.com/watch?v=dy90tA3TT1c"
+        assertEquals("dy90tA3TT1c", YouTubePlaylistParser.extractVideoId(url))
+
+        val title = "YOASOBI「怪物」Official Music Video　(YOASOBI - Monster)"
+        val artist = "YOASOBI"
+        val queries = YouTubePlaylistParser.buildBpmSearchQueries(title, artist)
+        assertTrue("Expected CJK query 'YOASOBI 怪物' in $queries", queries.any { it.contains("怪物") })
+        assertTrue("Expected bilingual query 'YOASOBI Monster' in $queries", queries.any { it.equals("YOASOBI Monster", ignoreCase = true) })
+
+        // Real Deezer search response places unrelated track "夜に駆ける" first and "怪物" second
+        val realDeezerJson = """
+            {"data":[
+              {"id":824731152,"title":"夜に駆ける","artist":{"name":"YOASOBI"}},
+              {"id":1171495792,"title":"怪物","artist":{"name":"YOASOBI"}},
+              {"id":1397614512,"title":"Into The Night","artist":{"name":"YOASOBI"}}
+            ]}
+        """.trimIndent()
+        val chosenDeezerId = YouTubePlaylistParser.selectBestDeezerTrackId(realDeezerJson, title, artist)
+        assertEquals("Must match 怪物 (1171495792), not 夜に駆ける", 1171495792L, chosenDeezerId)
+
+        // Real iTunes search response for YOASOBI - Monster
+        val realItunesJson = """
+            {"results":[
+              {"trackName":"Monster","artistName":"YOASOBI","previewUrl":"https://audio-ssl.itunes.apple.com/monster.m4a"},
+              {"trackName":"Monster (YOASOBI 5th ANNIVERSARY DOME LIVE 2024)","artistName":"YOASOBI","previewUrl":"https://audio-ssl.itunes.apple.com/monster-live.m4a"}
+            ]}
+        """.trimIndent()
+        val chosenPreview = YouTubePlaylistParser.selectBestItunesPreviewUrl(realItunesJson, title, artist)
+        assertEquals("https://audio-ssl.itunes.apple.com/monster.m4a", chosenPreview)
+    }
+
+    @Test
+    fun thuongNhauDenTheRemix140Bpm_extractsVideoIdAndPrefersRemixOverSlowBallad() {
+        val url = "https://www.youtube.com/watch?v=sSO-0fvKCQQ"
+        assertEquals("sSO-0fvKCQQ", YouTubePlaylistParser.extractVideoId(url))
+
+        val title = "Thương Nhau Đến Thế Remix | Hot tiktok | DJ HYENA X GIA HUY | Tương Tư Anh Như Nắm Tro Tàn Remix Hot"
+        val artist = "DJ HYENA"
+        val queries = YouTubePlaylistParser.buildBpmSearchQueries(title, artist)
+        assertTrue("Expected remix title in queries: $queries", queries.any { it.contains("Thương Nhau Đến Thế Remix", ignoreCase = true) })
+
+        // Must prefer the remix variant over the slow non-remix original ballad
+        val itunesJson = """
+            {"results":[
+              {"trackName":"Thương Nhau Đến Thế","artistName":"Gia Huy","previewUrl":"https://audio-ssl.itunes.apple.com/slow-ballad.m4a"},
+              {"trackName":"Thương Nhau Đến Thế (Remix)","artistName":"Gia Huy","previewUrl":"https://audio-ssl.itunes.apple.com/remix-140.m4a"}
+            ]}
+        """.trimIndent()
+        val chosen = YouTubePlaylistParser.selectBestItunesPreviewUrl(itunesJson, title, artist)
+        assertEquals("https://audio-ssl.itunes.apple.com/remix-140.m4a", chosen)
+    }
 }

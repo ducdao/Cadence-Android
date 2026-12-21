@@ -31,16 +31,22 @@ data class CadenceSettings(
     val smartHarmonicMatch: Boolean = true,
     val preservePitch: Boolean = true,
     val minSpeed: Float = 0.70f,
-    val maxSpeed: Float = 1.60f,
+    val maxSpeed: Float = DEFAULT_MAX_SPEED,
     val metronomeEnabled: Boolean = false,
     val repeatMode: RepeatMode = RepeatMode.REPEAT_ALL,
     val audioSaverMode: Boolean = true,
-    val cadencePresets: List<Int> = DEFAULT_CADENCE_PRESETS
+    val cadencePresets: List<Int> = DEFAULT_CADENCE_PRESETS,
+    val bpmScanDurationSeconds: Int = DEFAULT_BPM_SCAN_DURATION_SECONDS
 ) {
     companion object {
+        const val DEFAULT_MAX_SPEED = 1.75f
         const val MIN_PRESET_BPM = 120
         const val MAX_PRESET_BPM = 210
         const val MAX_PRESET_COUNT = 10
+        const val MIN_BPM_SCAN_DURATION_SECONDS = 5
+        const val MAX_BPM_SCAN_DURATION_SECONDS = 30
+        const val DEFAULT_BPM_SCAN_DURATION_SECONDS = 15
+        val BPM_SCAN_DURATION_OPTIONS = listOf(5, 10, 15, 20, 30)
         val DEFAULT_CADENCE_PRESETS = listOf(150, 160, 170, 180, 190)
         const val DEFAULT_PRESETS_CSV = "150,160,170,180,190"
 
@@ -98,6 +104,7 @@ data class Playlist(
     val youtubePlaylistId: String? = null,
     val source: TrackSource,
     val createdAtMillis: Long = System.currentTimeMillis(),
+    val sortOrder: Int = 0,
     val tracks: List<Track> = emptyList()
 )
 

@@ -1,11 +1,16 @@
 package com.droid.cadence.ui.screen
 
-import android.content.ClipData
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.VisibilityThreshold
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.combinedClickable
-import androidx.compose.foundation.draganddrop.dragAndDropSource
-import androidx.compose.foundation.draganddrop.dragAndDropTarget
+import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.hoverable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsFocusedAsState
@@ -31,35 +36,39 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draganddrop.DragAndDropEvent
-import androidx.compose.ui.draganddrop.DragAndDropTarget
-import androidx.compose.ui.draganddrop.DragAndDropTransferData
-import androidx.compose.ui.draganddrop.toAndroidDragEvent
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
@@ -73,12 +82,15 @@ import androidx.compose.ui.input.pointer.isSecondaryPressed
 import androidx.compose.ui.input.pointer.isShiftPressed
 import androidx.compose.ui.input.pointer.pointerHoverIcon
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.zIndex
 import com.droid.cadence.domain.model.BpmSource
+import com.droid.cadence.domain.model.CadenceSettings
 import com.droid.cadence.domain.model.TempoMatchMode
 import com.droid.cadence.domain.model.Track
 import com.droid.cadence.domain.model.TrackSource
@@ -87,6 +99,8 @@ import com.droid.cadence.ui.components.CadenceTooltipIconButton
 import com.droid.cadence.ui.components.DraggableVerticalScrollbar
 import com.droid.cadence.ui.icons.CadenceIcons
 import com.droid.cadence.ui.state.CadenceUiState
+import com.droid.cadence.ui.state.LiveBpmScanState
+import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
 
 @OptIn(ExperimentalFoundationApi::class)
@@ -96,7 +110,6 @@ fun CadenceTrackQueuePane(
     listState: LazyListState,
     showPlaylistSwitcher: Boolean,
     isCompactViewport: Boolean,
-    showBottomImportButton: Boolean = true,
     onOpenImportDialog: () -> Unit,
     onPickLocalAudio: () -> Unit,
     onGenerateCalibration: () -> Unit,
@@ -105,10 +118,15 @@ fun CadenceTrackQueuePane(
     onTrackClick: (trackId: String, ctrl: Boolean, shift: Boolean) -> Unit,
     onOpenBpmEditor: (Track) -> Unit,
     onScanTrackBpm: (Track) -> Unit,
+    onCancelLiveBpmScan: () -> Unit = {},
+    onChangeScanDuration: (Int) -> Unit = {},
     onMoveTrack: (trackId: String, delta: Int) -> Unit,
     onDropReorderTrack: (trackId: String, targetIndex: Int) -> Unit,
+    onLiveReorderTrack: (trackId: String, targetIndex: Int) -> Unit = onDropReorderTrack,
+    onCommitTrackOrder: () -> Unit = {},
     onDeleteTrack: (String) -> Unit,
     onDeleteSelectedTracks: () -> Unit,
+    onDeletePlaylist: (String) -> Unit,
     onClearSelection: () -> Unit,
     onResolveBpms: (String) -> Unit,
     onPrintPaceSheet: () -> Unit,
@@ -118,6 +136,54 @@ fun CadenceTrackQueuePane(
     val activePlaylist = state.activePlaylist
     var playlistMenuExpanded by remember { mutableStateOf(false) }
     var overflowExpanded by remember { mutableStateOf(false) }
+    var confirmDeletePlaylist by remember { mutableStateOf(false) }
+    var confirmRescanAll by remember { mutableStateOf(false) }
+    val haptics = LocalHapticFeedback.current
+    val scope = rememberCoroutineScope()
+    var draggingTrackId by remember { mutableStateOf<String?>(null) }
+    var draggingOffsetY by remember { mutableFloatStateOf(0f) }
+    val latestOnLiveReorder by rememberUpdatedState(onLiveReorderTrack)
+    val latestOnCommitOrder by rememberUpdatedState(onCommitTrackOrder)
+
+    fun handleTrackDragDelta(trackId: String, deltaY: Float) {
+        if (draggingTrackId != trackId) return
+        draggingOffsetY += deltaY
+        val layoutInfo = listState.layoutInfo
+        val visibleItems = layoutInfo.visibleItemsInfo
+        val currentItem = visibleItems.firstOrNull { it.key == trackId } ?: return
+        val currentCenter = currentItem.offset + currentItem.size / 2f + draggingOffsetY
+
+        if (draggingOffsetY > 0f) {
+            val nextItem = visibleItems.firstOrNull { it.index == currentItem.index + 1 }
+            if (nextItem != null && currentCenter > nextItem.offset + nextItem.size / 2f) {
+                latestOnLiveReorder(trackId, nextItem.index)
+                draggingOffsetY -= (nextItem.offset - currentItem.offset).toFloat()
+                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+            }
+        } else if (draggingOffsetY < 0f) {
+            val prevItem = visibleItems.firstOrNull { it.index == currentItem.index - 1 }
+            if (prevItem != null && currentCenter < prevItem.offset + prevItem.size / 2f) {
+                latestOnLiveReorder(trackId, prevItem.index)
+                draggingOffsetY += (currentItem.offset - prevItem.offset).toFloat()
+                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+            }
+        }
+
+        val edgeThreshold = 64f
+        if (currentCenter < layoutInfo.viewportStartOffset + edgeThreshold && listState.canScrollBackward) {
+            scope.launch { listState.scrollBy(-14f) }
+        } else if (currentCenter > layoutInfo.viewportEndOffset - edgeThreshold && listState.canScrollForward) {
+            scope.launch { listState.scrollBy(14f) }
+        }
+    }
+
+    fun finishTrackDrag() {
+        if (draggingTrackId != null) {
+            draggingTrackId = null
+            draggingOffsetY = 0f
+            latestOnCommitOrder()
+        }
+    }
 
     Surface(
         shape = RoundedCornerShape(24.dp),
@@ -214,18 +280,34 @@ fun CadenceTrackQueuePane(
                         )
                         if (activePlaylist != null) {
                             DropdownMenuItem(
-                                text = { Text("Re-scan All BPMs") },
+                                text = { Text("Rescan All BPMs") },
                                 onClick = {
                                     overflowExpanded = false
-                                    onResolveBpms(activePlaylist.id)
-                                }
+                                    confirmRescanAll = true
+                                },
+                                modifier = Modifier.testTag("menu_rescan_all_bpms")
                             )
                             DropdownMenuItem(
-                                text = { Text("Print Pace Sheet") },
+                                text = { Text("Pace Sheet") },
                                 onClick = {
                                     overflowExpanded = false
                                     onPrintPaceSheet()
-                                }
+                                },
+                                modifier = Modifier.testTag("menu_pace_sheet")
+                            )
+                            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                            DropdownMenuItem(
+                                text = {
+                                    Text(
+                                        text = "Delete Playlist",
+                                        color = MaterialTheme.colorScheme.error
+                                    )
+                                },
+                                onClick = {
+                                    overflowExpanded = false
+                                    confirmDeletePlaylist = true
+                                },
+                                modifier = Modifier.testTag("menu_delete_playlist")
                             )
                         }
                         DropdownMenuItem(
@@ -350,7 +432,13 @@ fun CadenceTrackQueuePane(
                 }
             }
 
-            if (state.isImporting || state.isResolvingBpms) {
+            if (state.liveBpmScan != null) {
+                LiveBpmListeningBanner(
+                    scan = state.liveBpmScan,
+                    onCancel = onCancelLiveBpmScan,
+                    onChangeDuration = onChangeScanDuration
+                )
+            } else if (state.isImporting || state.isResolvingBpms) {
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     LinearProgressIndicator(
                         modifier = Modifier
@@ -388,7 +476,7 @@ fun CadenceTrackQueuePane(
                         state = listState,
                         modifier = Modifier
                             .fillMaxSize()
-                            .padding(end = 12.dp),
+                            .then(if (!isCompactViewport) Modifier.padding(end = 12.dp) else Modifier),
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                         contentPadding = PaddingValues(bottom = 12.dp)
                     ) {
@@ -399,48 +487,292 @@ fun CadenceTrackQueuePane(
                             val isActive = track.id == state.activeTrack?.id
                             val isSelected = track.id in state.selectedTrackIds
                             val isScanning = track.id == state.scanningTrackId
+                            val isDragging = draggingTrackId == track.id
+                            val activeScanForRow = state.liveBpmScan?.takeIf { it.trackId == track.id }
                             val calc = state.tempoFor(track)
                             TrackQueueRow(
                                 index = index,
                                 track = track,
                                 calc = calc,
-                                targetBpm = state.settings.targetBpm,
                                 isActive = isActive,
                                 isSelected = isSelected,
                                 isScanning = isScanning,
-                                onClick = { ctrl, shift -> onTrackClick(track.id, ctrl, shift) },
+                                isDragging = isDragging,
+                                draggingOffsetY = if (isDragging) draggingOffsetY else 0f,
+                                listeningElapsedSec = activeScanForRow?.elapsedSeconds,
+                                onClick = { ctrl, shift ->
+                                    if (draggingTrackId == null) onTrackClick(track.id, ctrl, shift)
+                                },
                                 onEditBpm = { onOpenBpmEditor(track) },
                                 onScanBpm = { onScanTrackBpm(track) },
                                 onMoveUp = { onMoveTrack(track.id, -1) },
                                 onMoveDown = { onMoveTrack(track.id, 1) },
-                                onDropTrackHere = { draggedId -> onDropReorderTrack(draggedId, index) },
-                                onDelete = { onDeleteTrack(track.id) }
+                                onDragStart = {
+                                    draggingTrackId = track.id
+                                    draggingOffsetY = 0f
+                                    haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                },
+                                onDragDelta = { deltaY -> handleTrackDragDelta(track.id, deltaY) },
+                                onDragFinish = { finishTrackDrag() },
+                                onDelete = { onDeleteTrack(track.id) },
+                                modifier = Modifier
+                                    .zIndex(if (isDragging) 1f else 0f)
+                                    .animateItem(
+                                        placementSpec = if (isDragging) {
+                                            null
+                                        } else {
+                                            spring(
+                                                dampingRatio = Spring.DampingRatioLowBouncy,
+                                                stiffness = Spring.StiffnessMediumLow,
+                                                visibilityThreshold = IntOffset.VisibilityThreshold
+                                            )
+                                        }
+                                    )
                             )
                         }
                     }
-                    DraggableVerticalScrollbar(
-                        listState = listState,
-                        modifier = Modifier.align(Alignment.CenterEnd)
+                    if (!isCompactViewport) {
+                        DraggableVerticalScrollbar(
+                            listState = listState,
+                            modifier = Modifier.align(Alignment.CenterEnd)
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    if (confirmRescanAll && activePlaylist != null) {
+        val trackCount = activePlaylist.tracks.size
+        val listenSec = state.settings.bpmScanDurationSeconds
+        val estTotalSec = trackCount * listenSec
+        val estText = if (estTotalSec >= 60) {
+            val mins = estTotalSec / 60
+            val secs = estTotalSec % 60
+            if (secs > 0) "${mins}m ${secs}s" else "${mins}m"
+        } else {
+            "${estTotalSec}s"
+        }
+        AlertDialog(
+            onDismissRequest = { confirmRescanAll = false },
+            title = { Text("Rescan all BPMs by listening?") },
+            text = {
+                Text(
+                    if (activePlaylist.source == TrackSource.YOUTUBE_MUSIC) {
+                        "Cadence will play and listen to each song one at a time going down \"${activePlaylist.name}\" " +
+                            "($trackCount ${if (trackCount == 1) "song" else "songs"} × ${listenSec}s ≈ $estText). " +
+                            "This may take a while — you can cancel anytime."
+                    } else {
+                        "Re-analyze all $trackCount local ${if (trackCount == 1) "song" else "songs"} in \"${activePlaylist.name}\" on-device to detect BPM?"
+                    }
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        confirmRescanAll = false
+                        onResolveBpms(activePlaylist.id)
+                    },
+                    shape = CircleShape,
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                        .testTag("confirm_rescan_all_button")
+                ) {
+                    Text(
+                        text = if (activePlaylist.source == TrackSource.YOUTUBE_MUSIC) "Start Listening" else "Rescan",
+                        maxLines = 1,
+                        softWrap = false
+                    )
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { confirmRescanAll = false },
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                ) {
+                    Text("Cancel", maxLines = 1, softWrap = false)
+                }
+            },
+            modifier = Modifier.testTag("confirm_rescan_all_dialog")
+        )
+    }
+
+    if (confirmDeletePlaylist && activePlaylist != null) {
+        AlertDialog(
+            onDismissRequest = { confirmDeletePlaylist = false },
+            title = { Text("Delete playlist?") },
+            text = {
+                Text(
+                    "Remove \"${activePlaylist.name}\" (${activePlaylist.tracks.size} " +
+                        "${if (activePlaylist.tracks.size == 1) "track" else "tracks"}) from Cadence?"
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        confirmDeletePlaylist = false
+                        onDeletePlaylist(activePlaylist.id)
+                    },
+                    shape = CircleShape,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.error,
+                        contentColor = MaterialTheme.colorScheme.onError
+                    ),
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                        .testTag("confirm_delete_playlist_button")
+                ) {
+                    Text("Delete", maxLines = 1, softWrap = false)
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { confirmDeletePlaylist = false },
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                ) {
+                    Text("Cancel", maxLines = 1, softWrap = false)
+                }
+            }
+        )
+    }
+}
+
+@Composable
+fun LiveBpmListeningBanner(
+    scan: LiveBpmScanState,
+    onCancel: () -> Unit,
+    onChangeDuration: (Int) -> Unit = {},
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        shape = RoundedCornerShape(18.dp),
+        color = MaterialTheme.colorScheme.tertiaryContainer,
+        modifier = modifier
+            .fillMaxWidth()
+            .testTag("live_bpm_listening_banner")
+    ) {
+        Column(
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Icon(
+                    imageVector = CadenceIcons.PulseWave,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onTertiaryContainer,
+                    modifier = Modifier.size(20.dp)
+                )
+                Column(modifier = Modifier.weight(1f)) {
+                    val headerText = if (scan.batchIndex != null && scan.batchTotal != null) {
+                        "Listening (${scan.batchIndex}/${scan.batchTotal}): ${scan.trackTitle}"
+                    } else {
+                        "Listening: ${scan.trackTitle}"
+                    }
+                    Text(
+                        text = headerText,
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onTertiaryContainer,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = "${scan.phaseLabel} · ${scan.elapsedSeconds}s / ${scan.targetSeconds}s (1.0×)",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onTertiaryContainer.copy(alpha = 0.85f),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                TextButton(
+                    onClick = onCancel,
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                        .testTag("cancel_live_scan_button")
+                        .pointerHoverIcon(PointerIcon.Hand)
+                ) {
+                    Text(
+                        text = "Cancel",
+                        color = MaterialTheme.colorScheme.onTertiaryContainer,
+                        maxLines = 1,
+                        softWrap = false
                     )
                 }
             }
-
-            if (showBottomImportButton) {
-                // Full-width thumb-friendly Import button docked at the bottom of the Queue pane
-                Button(
-                    onClick = onOpenImportDialog,
-                    shape = CircleShape,
-                    contentPadding = PaddingValues(horizontal = 20.dp, vertical = 14.dp),
+            if (scan.progress > 0f) {
+                LinearProgressIndicator(
+                    progress = { scan.progress },
                     modifier = Modifier
                         .fillMaxWidth()
-                        .minimumInteractiveComponentSize()
-                        .defaultMinSize(minWidth = 48.dp, minHeight = 52.dp)
-                        .testTag("import_playlist_button")
-                        .pointerHoverIcon(PointerIcon.Hand)
-                ) {
-                    Icon(CadenceIcons.AddLink, contentDescription = null)
-                    Spacer(Modifier.width(8.dp))
-                    Text("Import YouTube Link", maxLines = 1, softWrap = false)
+                        .height(6.dp)
+                        .clip(CircleShape)
+                )
+            } else {
+                LinearProgressIndicator(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(6.dp)
+                        .clip(CircleShape)
+                )
+            }
+            LazyRow(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                item(key = "dur_label") {
+                    Text(
+                        text = "Listen:",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onTertiaryContainer.copy(alpha = 0.8f),
+                        maxLines = 1,
+                        softWrap = false
+                    )
+                }
+                items(CadenceSettings.BPM_SCAN_DURATION_OPTIONS, key = { it }) { sec ->
+                    val selected = scan.targetSeconds == sec
+                    Surface(
+                        onClick = { onChangeDuration(sec) },
+                        shape = CircleShape,
+                        color = if (selected) {
+                            MaterialTheme.colorScheme.tertiary
+                        } else {
+                            MaterialTheme.colorScheme.surfaceContainerLowest.copy(alpha = 0.55f)
+                        },
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                            .testTag("listen_duration_chip_$sec")
+                            .pointerHoverIcon(PointerIcon.Hand)
+                    ) {
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                        ) {
+                            Text(
+                                text = "${sec}s",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = if (selected) {
+                                    MaterialTheme.colorScheme.onTertiary
+                                } else {
+                                    MaterialTheme.colorScheme.onTertiaryContainer
+                                },
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -453,17 +785,22 @@ private fun TrackQueueRow(
     index: Int,
     track: Track,
     calc: com.droid.cadence.domain.model.TempoCalculation,
-    targetBpm: Int,
     isActive: Boolean,
     isSelected: Boolean,
     isScanning: Boolean,
+    isDragging: Boolean,
+    draggingOffsetY: Float,
+    listeningElapsedSec: Int?,
     onClick: (ctrl: Boolean, shift: Boolean) -> Unit,
     onEditBpm: () -> Unit,
     onScanBpm: () -> Unit,
     onMoveUp: () -> Unit,
     onMoveDown: () -> Unit,
-    onDropTrackHere: (String) -> Unit,
-    onDelete: () -> Unit
+    onDragStart: () -> Unit,
+    onDragDelta: (Float) -> Unit,
+    onDragFinish: () -> Unit,
+    onDelete: () -> Unit,
+    modifier: Modifier = Modifier
 ) {
     val interactionSource = remember { MutableInteractionSource() }
     val focused by interactionSource.collectIsFocusedAsState()
@@ -471,78 +808,90 @@ private fun TrackQueueRow(
     var menuOffset by remember { mutableStateOf(IntOffset.Zero) }
     var lastCtrlPressed by remember { mutableStateOf(false) }
     var lastShiftPressed by remember { mutableStateOf(false) }
-    val latestTrackId by rememberUpdatedState(track.id)
-    val latestOnDropHere by rememberUpdatedState(onDropTrackHere)
+    val latestOnDragStart by rememberUpdatedState(onDragStart)
+    val latestOnDragDelta by rememberUpdatedState(onDragDelta)
+    val latestOnDragFinish by rememberUpdatedState(onDragFinish)
+
+    val dragScale by animateFloatAsState(
+        targetValue = if (isDragging) 1.03f else 1.0f,
+        animationSpec = spring(
+            dampingRatio = Spring.DampingRatioMediumBouncy,
+            stiffness = Spring.StiffnessMedium
+        ),
+        label = "trackDragScale"
+    )
+    val dragElevation by animateDpAsState(
+        targetValue = if (isDragging) 10.dp else 0.dp,
+        animationSpec = spring(stiffness = Spring.StiffnessMedium),
+        label = "trackDragElevation"
+    )
 
     val containerColor = when {
+        isDragging -> MaterialTheme.colorScheme.primaryContainer
         isSelected -> MaterialTheme.colorScheme.tertiaryContainer
         isActive -> MaterialTheme.colorScheme.secondaryContainer
         else -> MaterialTheme.colorScheme.surfaceContainerHigh
     }
 
-    val reorderTarget = remember {
-        object : DragAndDropTarget {
-            override fun onDrop(event: DragAndDropEvent): Boolean {
-                val clip = event.toAndroidDragEvent().clipData ?: return false
-                if (clip.itemCount == 0) return false
-                val text = clip.getItemAt(0).text?.toString() ?: return false
-                if (text.startsWith("cadence-track:")) {
-                    val draggedId = text.removePrefix("cadence-track:")
-                    if (draggedId != latestTrackId) {
-                        latestOnDropHere(draggedId)
-                    }
-                    return true
-                }
-                return false
-            }
-        }
-    }
-
     Surface(
         shape = RoundedCornerShape(16.dp),
         color = containerColor,
-        tonalElevation = if (isActive || focused) 3.dp else 0.dp,
-        modifier = Modifier
+        tonalElevation = when {
+            isDragging -> 6.dp
+            isActive || focused -> 3.dp
+            else -> 0.dp
+        },
+        shadowElevation = dragElevation,
+        border = if (isDragging) {
+            BorderStroke(1.5.dp, MaterialTheme.colorScheme.primary)
+        } else {
+            null
+        },
+        modifier = modifier
             .fillMaxWidth()
+            .graphicsLayer {
+                translationY = if (isDragging) draggingOffsetY else 0f
+                scaleX = dragScale
+                scaleY = dragScale
+            }
             .testTag("track_row_${track.id}")
-            .dragAndDropTarget(
-                shouldStartDragAndDrop = { ev ->
-                    val desc = ev.toAndroidDragEvent().clipDescription
-                    desc?.hasMimeType("text/plain") == true
-                },
-                target = reorderTarget
-            )
     ) {
         Box {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 8.dp, vertical = 6.dp),
+                    .padding(horizontal = 6.dp, vertical = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
             ) {
-                // Drag grip is a sibling OUTSIDE combinedClickable and NEVER wrapped in TooltipBox (Tier 1 DnD contract)
+                // Direct drag grip (sibling OUTSIDE combinedClickable; drags immediately up/down with live reordering)
                 Box(
                     modifier = Modifier
                         .minimumInteractiveComponentSize()
                         .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
                         .testTag("drag_grip_${track.id}")
-                        .dragAndDropSource(
-                            transferData = {
-                                DragAndDropTransferData(
-                                    clipData = ClipData.newPlainText(
-                                        "CadenceTrack",
-                                        "cadence-track:$latestTrackId"
-                                    )
-                                )
-                            }
-                        ),
+                        .pointerHoverIcon(PointerIcon.Hand)
+                        .pointerInput(track.id) {
+                            detectDragGestures(
+                                onDragStart = { latestOnDragStart() },
+                                onDrag = { change, dragAmount ->
+                                    change.consume()
+                                    latestOnDragDelta(dragAmount.y)
+                                },
+                                onDragEnd = { latestOnDragFinish() },
+                                onDragCancel = { latestOnDragFinish() }
+                            )
+                        },
                     contentAlignment = Alignment.Center
                 ) {
                     Icon(
                         imageVector = CadenceIcons.DragHandle,
-                        contentDescription = "Reorder ${track.title}",
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f)
+                        contentDescription = "Drag to reorder ${track.title}",
+                        tint = if (isDragging) {
+                            MaterialTheme.colorScheme.primary
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f)
+                        }
                     )
                 }
 
@@ -588,18 +937,18 @@ private fun TrackQueueRow(
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
-                        val bpmText = when {
-                            track.originalBpm != null -> "${track.originalBpm.roundToInt()} BPM"
-                            else -> "Tap to set BPM"
-                        }
-                        val sourceLabel = if (track.source == TrackSource.YOUTUBE_MUSIC) "YT Music" else "Local"
                         val timeText = if (track.durationSeconds > 0) {
                             " · ${TempoEngine.formatDuration(track.durationSeconds)} → ${TempoEngine.formatDuration(calc.adjustedDurationSeconds)}"
                         } else {
                             ""
                         }
+                        val subtitleText = if (track.source == TrackSource.LOCAL_AUDIO) {
+                            "${track.artist} · Local$timeText"
+                        } else {
+                            "${track.artist}$timeText"
+                        }
                         Text(
-                            text = "${track.artist} · $sourceLabel · $bpmText$timeText",
+                            text = subtitleText,
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             maxLines = 1,
@@ -638,11 +987,14 @@ private fun TrackQueueRow(
                                 maxLines = 1,
                                 softWrap = false
                             )
+                            val origBpmLabel = track.originalBpm?.let { "${it.roundToInt()} BPM" }
                             val subTag = when {
+                                isScanning && listeningElapsedSec != null && listeningElapsedSec > 0 -> "Listen ${listeningElapsedSec}s"
+                                isScanning && listeningElapsedSec != null -> "Listening…"
                                 isScanning -> "Scanning…"
-                                calc.matchMode == TempoMatchMode.HALF_TIME -> "½× · $targetBpm"
-                                calc.matchMode == TempoMatchMode.DOUBLE_TIME -> "2× · $targetBpm"
-                                calc.matchMode == TempoMatchMode.DIRECT -> if (calc.wasClamped) "Clamped" else "${calc.effectiveBpm.roundToInt()} BPM"
+                                origBpmLabel != null && calc.matchMode == TempoMatchMode.HALF_TIME -> "½× · $origBpmLabel"
+                                origBpmLabel != null && calc.matchMode == TempoMatchMode.DOUBLE_TIME -> "2× · $origBpmLabel"
+                                origBpmLabel != null -> origBpmLabel
                                 else -> if (track.bpmSource == BpmSource.UNRESOLVED) "Edit" else "Auto"
                             }
                             Text(
@@ -671,7 +1023,7 @@ private fun TrackQueueRow(
                         }
                     )
                     DropdownMenuItem(
-                        text = { Text("Scan BPM") },
+                        text = { Text("Scan BPM (Listen)") },
                         onClick = {
                             contextMenuOpen = false
                             onScanBpm()

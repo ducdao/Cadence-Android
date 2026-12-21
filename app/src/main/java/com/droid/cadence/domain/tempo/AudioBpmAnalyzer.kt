@@ -56,6 +56,51 @@ object AudioBpmAnalyzer {
     }
 
     /**
+     * Computes perceptual multi-band log-compressed spectral flux between consecutive FFT magnitude frames.
+     * Emphasizes kick/bass punch (40–260 Hz) and snare/clap transients (1.2–5.5 kHz) while
+     * de-emphasizing sustained vocal body (260–1200 Hz).
+     */
+    fun computeFftSpectralFlux(
+        magnitudes: DoubleArray,
+        prevLogMag: DoubleArray,
+        sampleRate: Int,
+        fftSize: Int
+    ): Double {
+        if (magnitudes.isEmpty() || prevLogMag.size < magnitudes.size || sampleRate <= 0 || fftSize <= 0) {
+            return 0.0
+        }
+        val binHz = sampleRate.toDouble() / fftSize.toDouble()
+        var flux = 0.0
+        for (k in 1 until magnitudes.size) {
+            val f = k * binHz
+            val weight = when {
+                f < 40.0 -> 0.20
+                f < 260.0 -> 1.70
+                f < 1200.0 -> 0.75
+                f < 5500.0 -> 1.25
+                else -> 0.70
+            }
+            val logMag = ln1p(25.0 * max(0.0, magnitudes[k]))
+            val diff = logMag - prevLogMag[k]
+            if (diff > 0.0) {
+                flux += diff * weight
+            }
+            prevLogMag[k] = logMag
+        }
+        return flux
+    }
+
+    /**
+     * Normalizes a BPM measured during live playback back to the song's true original BPM
+     * using the actual HTML5/player playback rate active while listening.
+     */
+    fun normalizeMeasuredBpmForPlaybackRate(measuredBpm: Double, playbackRate: Float): Double {
+        val safeRate = playbackRate.toDouble().coerceIn(0.50, 2.00)
+        val original = (measuredBpm / safeRate).coerceIn(40.0, 240.0)
+        return (original * 10.0).roundToInt() / 10.0
+    }
+
+    /**
      * Multi-band log-compressed Spectral Flux + Power-of-2 Harmonic Comb Tempogram
      * + Direct Pulse-Train Beat-Grid Phase Alignment.
      */
@@ -104,9 +149,23 @@ object AudioBpmAnalyzer {
             rawFlux[fr] = flux
         }
 
-        // 2. Adaptive local-mean subtraction (~0.16s half window)
         val frameRate = sampleRate.toDouble() / HOP_SIZE.toDouble()
-        val localHalfWin = (frameRate * 0.16).roundToInt().coerceIn(4, 18)
+        return estimateBpmFromOnsetFlux(rawFlux, frameRate)
+    }
+
+    /**
+     * Estimates tempo (BPM) directly from a pre-computed onset / spectral-flux envelope sampled at
+     * [frameRate] Hz. Shared by offline PCM decoding (~86 Hz), live Web Audio AnalyserNode (~50 Hz),
+     * and Android Visualizer output-mix FFT (~20 Hz).
+     */
+    fun estimateBpmFromOnsetFlux(rawFlux: DoubleArray, frameRate: Double): Double? {
+        val frameCount = rawFlux.size
+        if (frameRate !in 8.0..250.0 || frameCount < 48) return null
+        val durationSec = frameCount.toDouble() / frameRate
+        if (durationSec < 3.0) return null
+
+        // 2. Adaptive local-mean subtraction (~0.16s half window)
+        val localHalfWin = (frameRate * 0.16).roundToInt().coerceIn(2, 18)
         val onsetPos = DoubleArray(frameCount)
         var mean = 0.0
         for (f in 0 until frameCount) {
@@ -170,7 +229,9 @@ object AudioBpmAnalyzer {
                 var count = 0
                 var pos = phi
                 while (pos < frameCount - 1) {
-                    energy += onsetSm[pos.roundToInt()]
+                    val lo = pos.toInt()
+                    val frac = pos - lo
+                    energy += onsetSm[lo] * (1.0 - frac) + onsetSm[lo + 1] * frac
                     count++
                     pos += lag
                 }
@@ -225,7 +286,7 @@ object AudioBpmAnalyzer {
         if (evalSet.isEmpty()) return null
 
         // 5. Stage 2: Score every candidate by fundamental-weighted power-of-2 comb * beat-grid alignment * tempo prior
-        data class ScoredTempo(val total: Double, val bpm: Double)
+        data class ScoredTempo(val total: Double, val bpm: Double, val a1: Double)
         val scored = evalSet.map { bpm ->
             val lag = frameRate * 60.0 / bpm
             val a1 = max(0.0, acfInterp(lag))
@@ -237,7 +298,8 @@ object AudioBpmAnalyzer {
             val prior = exp(-0.5 * ld * ld)
             ScoredTempo(
                 total = comb * (0.35 + 0.65 * grid) * (0.65 + 0.35 * prior),
-                bpm = bpm
+                bpm = bpm,
+                a1 = a1
             )
         }.sortedByDescending { it.total }
 
@@ -245,7 +307,7 @@ object AudioBpmAnalyzer {
         if (best.total <= 0.0) return null
         var chosenBpm = best.bpm
 
-        // Octave & 3:2 subharmonic disambiguation for low-BPM candidates
+        // Octave & 3:2 dotted-quarter subharmonic disambiguation
         if (chosenBpm < 90.0 && chosenBpm * 2.0 <= 185.0) {
             val dbl = scored.firstOrNull { abs(it.bpm - chosenBpm * 2.0) <= 1.2 }
             if (dbl != null && dbl.total >= best.total * 0.55) {
@@ -256,6 +318,13 @@ object AudioBpmAnalyzer {
                 if (sesqui != null && sesqui.total >= best.total * 0.88) {
                     chosenBpm = sesqui.bpm
                 }
+            }
+        } else if (chosenBpm in 90.0..126.0 && chosenBpm * 1.5 <= 190.0) {
+            // Guard against fast songs (e.g. 170 BPM) getting pulled to a 2/3 dotted-quarter subharmonic (113.3 BPM)
+            // where the 1.5x true tempo has a markedly stronger direct beat fundamental (a1).
+            val sesqui = scored.firstOrNull { abs(it.bpm - chosenBpm * 1.5) <= 1.5 }
+            if (sesqui != null && sesqui.a1 > best.a1 * 1.25 && sesqui.total >= best.total * 0.85) {
+                chosenBpm = sesqui.bpm
             }
         }
 

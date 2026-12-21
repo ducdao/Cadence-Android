@@ -2,6 +2,76 @@
 
 All notable changes to **Cadence** are documented in this file.
 
+## [v1.9.13] (versionCode 37) — 2026-12-21
+### Fixed / Added
+- **Pace Sheet PDF & In-App Preview**: Rewrote `CadencePrintHelper` to use Android's `PrintedPdfDocument` with an explicit opaque white page background, multi-page pagination, and aligned table columns, and added an instant in-app **Run Pace Sheet** preview dialog from Queue **⋮ → Pace Sheet** with a **Print / Save PDF** action.
+
+## [v1.9.12] (versionCode 36) — 2026-12-21
+### Changed
+- Cleaned up Queue song row secondary text by removing `"YT Music"` and duplicate BPM readouts so rows show `Artist · Original → Adjusted Duration`.
+
+## [v1.9.11] (versionCode 35) — 2026-12-21
+### Added / Improved
+- **Full-width Queue rows on phone**: Removed the extra `12.dp` desktop scrollbar gutter on compact viewports so song rows span the full width of the Queue pane.
+- **Animated live drag-to-reorder on Queue**: Grabbing any song's left drag handle immediately lifts the card with haptic feedback and swaps songs live while displaced rows smoothly spring-animate (`Modifier.animateItem`).
+
+## [v1.9.10] (versionCode 34) — 2026-12-21
+### Changed
+- Moved the full-width **Import YouTube Link** button from the Queue tab to the **Library** tab right above **Export** and **Restore**, and removed the standalone `"YouTube"` header button from Library.
+
+## [v1.9.9] (versionCode 33) — 2026-12-21
+### Changed
+- Raised the default **Max Speed Multiplier** from `1.60×` to **`1.75×`** (including SQLite `DB_VERSION` 7 → 8 migration upgrading legacy `1.60×` defaults while preserving custom user settings).
+
+## [v1.9.8] (versionCode 32) — 2026-12-21
+### Changed
+- Updated the Queue tab's multiplier bubble to show each song's **original BPM** (e.g., `140 BPM`, `½× · 85 BPM`) instead of repeating the target BPM.
+
+## [v1.9.7] (versionCode 31) — 2026-12-21
+### Added / Improved
+- **Animated live drag-to-reorder on Library**: Added smooth spring placement animations (`Modifier.animateItem`) when moving playlists up/down and live tap-and-hold drag reordering (`detectDragGesturesAfterLongPress` + grip handle drag) with visual lift, haptic feedback, and edge auto-scroll.
+
+## [v1.9.6] (versionCode 30) — 2026-12-21
+### Changed
+- Standardized `"re-scan"` / `"Re-scan"` wording across UI, docs, and comments to `"rescan"` / `"Rescan"`.
+
+## [v1.9.5] (versionCode 29) — 2026-12-21
+### Added
+- **Sequential Live-Listening Rescan All BPMs**: Tapping **Rescan All BPMs** now opens a confirmation dialog showing song count and estimated duration, then listens through each song one at a time down the playlist at `1.0×` speed with live `(N/Total)` banner progress and an `isPageLoading` handoff guard.
+
+## [v1.9.4] (versionCode 28) — 2026-12-21
+### Added
+- **Library Playlist Reordering**: Added persistent `sort_order` in SQLite (`DB_VERSION` 6 → 7 migration), JSON snapshot order preservation, and **Move Up / Move Down** overflow controls on Library playlists.
+
+## [v1.9.3] (versionCode 27) — 2026-12-21
+### Fixed / Improved
+- **Live BPM Scan DSP Upgrades** (benchmarked against 140 BPM Vinahouse remix `sSO-0fvKCQQ`):
+  - Switched WebView Web Audio listener from clipped `getByteFrequencyData` (`-30 dB` cap) to unclipped `getFloatFrequencyData` converted to linear amplitude.
+  - Upgraded `Visualizer(0)` native listener to callback-driven `OnDataCaptureListener` to eliminate duplicate-frame polling aliasing.
+  - Added tempo-altering variant matching (`remix` / `sped up` / `nightcore` / `vinahouse`) so remix links don't fall back to slow ballads.
+
+## [v1.9.2] (versionCode 26) — 2026-12-21
+### Added
+- **Customizable BPM Scan Listen Duration** (`5s–30s`, default **`15s`**): Adjustable directly inside the Live Listening Banner, BPM Editor dialog, and Settings tab, persisted in SQLite (`DB_VERSION` 5 → 6 migration) and JSON snapshots.
+
+## [v1.9.1] (versionCode 25) — 2026-12-21
+### Fixed / Improved
+- **CJK & 170 BPM Accuracy Fixes** (benchmarked against 170 BPM track `dy90tA3TT1c` — YOASOBI - Monster):
+  - Fixed `foldForMatch` to preserve Unicode/CJK characters, extract Japanese quoted titles (`「...」`) and bilingual parentheticals, and reject empty substring matches.
+  - Extended 3:2 dotted-quarter subharmonic disambiguation up to `126 BPM` so fast 170 BPM songs aren't pulled down to `113.3 BPM`.
+
+## [v1.9.0] (versionCode 24) — 2026-12-21
+### Added
+- **Live-Listening BPM Detection**: **Scan BPM (Listen)** now plays YouTube songs at unmodified `1.00×` speed to hear the real beat before setting BPM, using 3-tier audio capture (read-only WebView `captureStream()` Web Audio → Android `Visualizer(0)` digital output mix → `AudioRecord` 22.05 kHz microphone fallback) feeding the shared `AudioBpmAnalyzer` harmonic comb & beat-grid engine.
+
+## [v1.8.4] (versionCode 23) — 2026-12-21
+### Added
+- **Delete Playlist** action inside the Queue tab's 3-dot (`⋮`) overflow menu with a confirmation dialog.
+
+## [v1.8.3] (versionCode 22) — 2026-12-21
+### Fixed
+- **Queue → Player tab playback continuity**: Guarded against Chromium `AwContents.onDetachedFromWindow()` pausing HTML5 `<video>` during tab reparenting with a `2.5s` `__cadenceLastReparentAt` protection window plus immediate and `180ms` safety resume.
+
 ## [v1.8.2] (versionCode 21) — 2026-12-21
 ### Fixed / Changed
 - **Live-audio-only soundwave**: Wired `ExpressiveCadencePulseBar` to `isAudioActivelyPlaying` (reporting `!v.paused && !v.ended && v.readyState >= 3` immediately on `playing`, `pause`, `waiting`, and `ended` events) with a lightweight ~20fps animation loop so the waveform only animates when music is genuinely playing.

@@ -252,6 +252,8 @@ class CadenceScreenshotCaptureTest {
         composeRule.waitUntil(3000) { vm.uiState.value.activeTrack != null }
         composeRule.waitForIdle()
 
+        composeRule.onNodeWithTag("nav_library").performClick()
+        composeRule.waitForIdle()
         composeRule.onNodeWithTag("import_playlist_button").performClick()
         composeRule.waitForIdle()
         saveRootScreenshot("phone-import-dialog.png", includeDialog = true)

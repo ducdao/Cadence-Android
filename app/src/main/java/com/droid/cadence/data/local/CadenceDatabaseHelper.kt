@@ -27,7 +27,8 @@ class CadenceDatabaseHelper(
                 source_url TEXT,
                 youtube_playlist_id TEXT,
                 source TEXT NOT NULL,
-                created_at INTEGER NOT NULL
+                created_at INTEGER NOT NULL,
+                sort_order INTEGER NOT NULL DEFAULT 0
             )
             """.trimIndent()
         )
@@ -71,7 +72,8 @@ class CadenceDatabaseHelper(
                 metronome_enabled INTEGER NOT NULL,
                 repeat_mode TEXT NOT NULL DEFAULT 'REPEAT_ALL',
                 audio_saver_mode INTEGER NOT NULL DEFAULT 1,
-                cadence_presets TEXT NOT NULL DEFAULT '${CadenceSettings.DEFAULT_PRESETS_CSV}'
+                cadence_presets TEXT NOT NULL DEFAULT '${CadenceSettings.DEFAULT_PRESETS_CSV}',
+                bpm_scan_duration_seconds INTEGER NOT NULL DEFAULT ${CadenceSettings.DEFAULT_BPM_SCAN_DURATION_SECONDS}
             )
             """.trimIndent()
         )
@@ -87,7 +89,7 @@ class CadenceDatabaseHelper(
             db.execSQL("ALTER TABLE settings ADD COLUMN repeat_mode TEXT NOT NULL DEFAULT 'REPEAT_ALL'")
         }
         if (oldVersion < 3) {
-            // Clear cached BPMs from the legacy analyzer so tracks re-scan with the upgraded Spectral Flux DSP engine
+            // Clear cached BPMs from the legacy analyzer so tracks rescan with the upgraded Spectral Flux DSP engine
             db.delete("bpm_cache", null, null)
             db.execSQL("UPDATE tracks SET original_bpm = NULL, bpm_source = 'UNRESOLVED' WHERE bpm_source = 'ON_DEVICE_DSP'")
         }
@@ -96,6 +98,26 @@ class CadenceDatabaseHelper(
         }
         if (oldVersion < 5) {
             db.execSQL("ALTER TABLE settings ADD COLUMN cadence_presets TEXT NOT NULL DEFAULT '${CadenceSettings.DEFAULT_PRESETS_CSV}'")
+        }
+        if (oldVersion < 6) {
+            db.execSQL("ALTER TABLE settings ADD COLUMN bpm_scan_duration_seconds INTEGER NOT NULL DEFAULT ${CadenceSettings.DEFAULT_BPM_SCAN_DURATION_SECONDS}")
+        }
+        if (oldVersion < 7) {
+            db.execSQL("ALTER TABLE playlists ADD COLUMN sort_order INTEGER NOT NULL DEFAULT 0")
+            val existingIds = mutableListOf<String>()
+            db.query("playlists", arrayOf("id"), null, null, null, null, "created_at DESC").use { c ->
+                while (c.moveToNext()) {
+                    existingIds.add(c.getString(0))
+                }
+            }
+            existingIds.forEachIndexed { idx, id ->
+                val cv = ContentValues().apply { put("sort_order", idx) }
+                db.update("playlists", cv, "id = ?", arrayOf(id))
+            }
+        }
+        if (oldVersion < 8) {
+            // Upgrade legacy default max_speed (1.60x) to 1.75x while preserving custom user settings
+            db.execSQL("UPDATE settings SET max_speed = ${CadenceSettings.DEFAULT_MAX_SPEED} WHERE ABS(max_speed - 1.60) < 0.005")
         }
     }
 
@@ -117,6 +139,15 @@ class CadenceDatabaseHelper(
             } else {
                 CadenceSettings.DEFAULT_CADENCE_PRESETS
             }
+            val scanDurCol = c.getColumnIndex("bpm_scan_duration_seconds")
+            val scanDuration = if (scanDurCol >= 0) {
+                c.getInt(scanDurCol).coerceIn(
+                    CadenceSettings.MIN_BPM_SCAN_DURATION_SECONDS,
+                    CadenceSettings.MAX_BPM_SCAN_DURATION_SECONDS
+                )
+            } else {
+                CadenceSettings.DEFAULT_BPM_SCAN_DURATION_SECONDS
+            }
             return CadenceSettings(
                 targetBpm = c.getInt(c.getColumnIndexOrThrow("target_bpm")),
                 smartHarmonicMatch = c.getInt(c.getColumnIndexOrThrow("smart_harmonic_match")) != 0,
@@ -126,7 +157,8 @@ class CadenceDatabaseHelper(
                 metronomeEnabled = c.getInt(c.getColumnIndexOrThrow("metronome_enabled")) != 0,
                 repeatMode = repeatMode,
                 audioSaverMode = audioSaver,
-                cadencePresets = presets
+                cadencePresets = presets,
+                bpmScanDurationSeconds = scanDuration
             )
         }
     }
@@ -143,6 +175,13 @@ class CadenceDatabaseHelper(
             put("repeat_mode", settings.repeatMode.name)
             put("audio_saver_mode", if (settings.audioSaverMode) 1 else 0)
             put("cadence_presets", CadenceSettings.formatPresetsCsv(settings.cadencePresets))
+            put(
+                "bpm_scan_duration_seconds",
+                settings.bpmScanDurationSeconds.coerceIn(
+                    CadenceSettings.MIN_BPM_SCAN_DURATION_SECONDS,
+                    CadenceSettings.MAX_BPM_SCAN_DURATION_SECONDS
+                )
+            )
         }
         writableDatabase.insertWithOnConflict("settings", null, values, SQLiteDatabase.CONFLICT_REPLACE)
     }
@@ -150,7 +189,8 @@ class CadenceDatabaseHelper(
     fun loadPlaylists(): List<Playlist> {
         val db = readableDatabase
         val result = mutableListOf<Playlist>()
-        db.query("playlists", null, null, null, null, null, "created_at DESC").use { c ->
+        db.query("playlists", null, null, null, null, null, "sort_order ASC, created_at DESC").use { c ->
+            val sortOrderCol = c.getColumnIndex("sort_order")
             while (c.moveToNext()) {
                 val id = c.getString(c.getColumnIndexOrThrow("id"))
                 val tracks = loadTracksForPlaylist(db, id)
@@ -162,6 +202,7 @@ class CadenceDatabaseHelper(
                         youtubePlaylistId = c.getString(c.getColumnIndexOrThrow("youtube_playlist_id")),
                         source = TrackSource.valueOf(c.getString(c.getColumnIndexOrThrow("source"))),
                         createdAtMillis = c.getLong(c.getColumnIndexOrThrow("created_at")),
+                        sortOrder = if (sortOrderCol >= 0) c.getInt(sortOrderCol) else result.size,
                         tracks = tracks
                     )
                 )
@@ -209,6 +250,15 @@ class CadenceDatabaseHelper(
         val db = writableDatabase
         db.beginTransaction()
         try {
+            var existingSortOrder: Int? = null
+            db.query("playlists", arrayOf("sort_order"), "id = ?", arrayOf(playlist.id), null, null, null).use { c ->
+                if (c.moveToFirst()) existingSortOrder = c.getInt(0)
+            }
+            val resolvedSortOrder = existingSortOrder ?: run {
+                // Place newly imported playlists at the top (sort_order = 0) while keeping custom order of existing ones
+                db.execSQL("UPDATE playlists SET sort_order = sort_order + 1")
+                0
+            }
             val pValues = ContentValues().apply {
                 put("id", playlist.id)
                 put("name", playlist.name)
@@ -216,6 +266,7 @@ class CadenceDatabaseHelper(
                 put("youtube_playlist_id", playlist.youtubePlaylistId)
                 put("source", playlist.source.name)
                 put("created_at", playlist.createdAtMillis)
+                put("sort_order", resolvedSortOrder)
             }
             db.insertWithOnConflict("playlists", null, pValues, SQLiteDatabase.CONFLICT_REPLACE)
             db.delete("tracks", "playlist_id = ?", arrayOf(playlist.id))
@@ -265,6 +316,20 @@ class CadenceDatabaseHelper(
             orderedTrackIds.forEachIndexed { index, id ->
                 val cv = ContentValues().apply { put("position", index) }
                 db.update("tracks", cv, "id = ? AND playlist_id = ?", arrayOf(id, playlistId))
+            }
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+    }
+
+    fun updatePlaylistOrder(orderedPlaylistIds: List<String>) {
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            orderedPlaylistIds.forEachIndexed { index, id ->
+                val cv = ContentValues().apply { put("sort_order", index) }
+                db.update("playlists", cv, "id = ?", arrayOf(id))
             }
             db.setTransactionSuccessful()
         } finally {
@@ -322,6 +387,7 @@ class CadenceDatabaseHelper(
                 put("repeatMode", settings.repeatMode.name)
                 put("audioSaverMode", settings.audioSaverMode)
                 put("cadencePresets", JSONArray(settings.cadencePresets))
+                put("bpmScanDurationSeconds", settings.bpmScanDurationSeconds)
             }
         )
         val playlistsArr = JSONArray()
@@ -352,6 +418,7 @@ class CadenceDatabaseHelper(
                     put("youtubePlaylistId", pl.youtubePlaylistId)
                     put("source", pl.source.name)
                     put("createdAtMillis", pl.createdAtMillis)
+                    put("sortOrder", pl.sortOrder)
                     put("tracks", tracksArr)
                 }
             )
@@ -375,17 +442,25 @@ class CadenceDatabaseHelper(
                     smartHarmonicMatch = s.optBoolean("smartHarmonicMatch", true),
                     preservePitch = s.optBoolean("preservePitch", true),
                     minSpeed = s.optDouble("minSpeed", 0.70).toFloat(),
-                    maxSpeed = s.optDouble("maxSpeed", 1.60).toFloat(),
+                    maxSpeed = s.optDouble("maxSpeed", CadenceSettings.DEFAULT_MAX_SPEED.toDouble()).toFloat(),
                     metronomeEnabled = s.optBoolean("metronomeEnabled", false),
                     repeatMode = runCatching { RepeatMode.valueOf(s.optString("repeatMode", "REPEAT_ALL")) }
                         .getOrDefault(RepeatMode.REPEAT_ALL),
                     audioSaverMode = s.optBoolean("audioSaverMode", true),
-                    cadencePresets = CadenceSettings.sanitizePresets(parsedPresets)
+                    cadencePresets = CadenceSettings.sanitizePresets(parsedPresets),
+                    bpmScanDurationSeconds = s.optInt(
+                        "bpmScanDurationSeconds",
+                        CadenceSettings.DEFAULT_BPM_SCAN_DURATION_SECONDS
+                    ).coerceIn(
+                        CadenceSettings.MIN_BPM_SCAN_DURATION_SECONDS,
+                        CadenceSettings.MAX_BPM_SCAN_DURATION_SECONDS
+                    )
                 )
             )
         }
         val arr = root.optJSONArray("playlists") ?: return 0
         var imported = 0
+        val importedIdsInOrder = mutableListOf<String>()
         for (i in 0 until arr.length()) {
             val obj = arr.optJSONObject(i) ?: continue
             val plId = obj.optString("id").ifBlank { "imp_${System.currentTimeMillis()}_$i" }
@@ -421,16 +496,21 @@ class CadenceDatabaseHelper(
                     source = runCatching { TrackSource.valueOf(obj.optString("source")) }
                         .getOrDefault(TrackSource.YOUTUBE_MUSIC),
                     createdAtMillis = obj.optLong("createdAtMillis", System.currentTimeMillis()),
+                    sortOrder = obj.optInt("sortOrder", i),
                     tracks = tracks
                 )
             )
+            importedIdsInOrder.add(plId)
             imported++
+        }
+        if (importedIdsInOrder.size > 1) {
+            updatePlaylistOrder(importedIdsInOrder)
         }
         return imported
     }
 
     companion object {
         private const val DB_NAME = "cadence.db"
-        private const val DB_VERSION = 5
+        private const val DB_VERSION = 8
     }
 }

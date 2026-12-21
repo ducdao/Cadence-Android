@@ -65,7 +65,8 @@ class CadenceDatabaseTest {
             metronomeEnabled = true,
             repeatMode = RepeatMode.REPEAT_ONE,
             audioSaverMode = true,
-            cadencePresets = listOf(155, 168, 175, 185)
+            cadencePresets = listOf(155, 168, 175, 185),
+            bpmScanDurationSeconds = 20
         )
         db.saveSettings(customSettings)
         assertEquals(customSettings, db.loadSettings())
@@ -96,6 +97,7 @@ class CadenceDatabaseTest {
             assertEquals(1, count)
             assertEquals(176, db2.loadSettings().targetBpm)
             assertEquals(listOf(155, 168, 175, 185), db2.loadSettings().cadencePresets)
+            assertEquals(20, db2.loadSettings().bpmScanDurationSeconds)
             assertEquals(2, db2.loadPlaylists()[0].tracks.size)
         } finally {
             db2.close()
@@ -129,5 +131,32 @@ class CadenceDatabaseTest {
         assertEquals(srcSize, saved.length())
         assertNotNull(track.originalBpm)
         assertTrue("Expected ~134 BPM, got ${track.originalBpm}", track.originalBpm!! in 132.0..136.0)
+    }
+
+    @Test
+    fun updatePlaylistOrder_persistsCustomLibraryOrderAcrossReloadsAndSnapshots() {
+        val p1 = Playlist("pl_a", "Warmup Mix", source = TrackSource.YOUTUBE_MUSIC, createdAtMillis = 1000L)
+        val p2 = Playlist("pl_b", "Tempo 170", source = TrackSource.YOUTUBE_MUSIC, createdAtMillis = 2000L)
+        val p3 = Playlist("pl_c", "Cooldown", source = TrackSource.LOCAL_AUDIO, createdAtMillis = 3000L)
+        db.upsertPlaylist(p1)
+        db.upsertPlaylist(p2)
+        db.upsertPlaylist(p3)
+
+        // Newly inserted playlists sit at the top: [p3, p2, p1]
+        assertEquals(listOf("pl_c", "pl_b", "pl_a"), db.loadPlaylists().map { it.id })
+
+        // Reorder to [pl_a, pl_c, pl_b] and verify persistence
+        db.updatePlaylistOrder(listOf("pl_a", "pl_c", "pl_b"))
+        assertEquals(listOf("pl_a", "pl_c", "pl_b"), db.loadPlaylists().map { it.id })
+
+        // Verify JSON export/import preserves custom playlist order
+        val snapshot = db.exportSnapshotJson()
+        val db2 = CadenceDatabaseHelper(context, "test_order_restore_${System.nanoTime()}.db")
+        try {
+            assertEquals(3, db2.importSnapshotJson(snapshot))
+            assertEquals(listOf("pl_a", "pl_c", "pl_b"), db2.loadPlaylists().map { it.id })
+        } finally {
+            db2.close()
+        }
     }
 }

@@ -6,7 +6,7 @@
   <img src="https://img.shields.io/badge/Android-8.0%2B%20(API%2026–36)-3DDC84?style=for-the-badge&logo=android&logoColor=white" alt="Android 8.0+" />
   <img src="https://img.shields.io/badge/Kotlin-2.3-7F52FF?style=for-the-badge&logo=kotlin&logoColor=white" alt="Kotlin 2.3" />
   <img src="https://img.shields.io/badge/Jetpack%20Compose-Material%203%20Expressive-4285F4?style=for-the-badge&logo=jetpackcompose&logoColor=white" alt="Jetpack Compose Material 3 Expressive" />
-  <img src="https://img.shields.io/badge/Version-v1.8.2-3F5AA9?style=for-the-badge" alt="Version v1.8.2" />
+  <img src="https://img.shields.io/badge/Version-v1.9.13-3F5AA9?style=for-the-badge" alt="Version v1.9.13" />
 </p>
 
 <p align="center">
@@ -73,7 +73,7 @@ flowchart LR
 | :--- | :--- |
 | **Tempo Engine** | Customizable target **120–210 BPM** (default **170**), **Smart ½×/2×** or **Strict Direct** scaling, **Vocal Pitch Lock**, min/max speed clamps, adjusted run-time totals, and synced **Metronome Click**. |
 | **Music Sources** | **YouTube / YouTube Music** (playlists up to 500 tracks, single songs, videos, Shorts, `youtu.be`, Share intents), **Local Audio** (MP3/M4A/WAV/FLAC/OGG via picker or drag-and-drop), and on-device **Calibration Loops**. |
-| **BPM Detection** | Automatic metadata + **512-pt FFT Spectral Flux** DSP analysis, long-press **Scan BPM** for a single song, full-playlist re-scan, and **Tap Tempo** manual override. |
+| **BPM Detection** | Automatic metadata + **512-pt FFT Spectral Flux** DSP analysis, long-press **Scan BPM** for a single song, full-playlist rescan, and **Tap Tempo** manual override. |
 | **Playback & Battery** | Screen-off **Foreground Service** with lock-screen controls, auto-unmute, **Repeat 1 / All / Off**, live-audio-only soundwave, **Audio-Saver (240p)**, paused WebView sleep, and low-priority background BPM scanning. |
 | **Queue & Backup** | Customizable **Queue BPM Presets** in Settings, drag-and-drop track reorder, multi-select delete, **JSON backup/restore**, and printable **PDF Pace Sheets**. |
 
@@ -105,13 +105,13 @@ Download the latest `Cadence-<version>-DEBUG.apk` from [Releases / Tags](https:/
 | 3. Open APK & Install | 4. Confirm Play Protect *(if shown)* |
 | :---: | :---: |
 | <img src="docs/screenshots/install-step-3-install-apk.png" alt="Step 3: Open Cadence APK in Downloads and tap Install" width="300" /> | <img src="docs/screenshots/install-step-4-play-protect.png" alt="Step 4: Tap More details then Install anyway on Play Protect prompt" width="300" /> |
-| Open **Files → Downloads**, tap `Cadence-1.8.2-DEBUG.apk`, and tap **Install**. | If Play Protect flags the local debug key, tap **More details → Install anyway**. |
+| Open **Files → Downloads**, tap `Cadence-1.9.13-DEBUG.apk`, and tap **Install**. | If Play Protect flags the local debug key, tap **More details → Install anyway**. |
 
 > **After installing**: Allow **Notifications** on first launch for lock-screen controls. You can re-enable **Advanced Protection** and turn off **Install unknown apps** immediately afterward.
 
 **One-command ADB install** *(with USB/Wireless Debugging enabled and Advanced Protection paused)*:
 ```bash
-adb install -r Cadence-1.8.2-DEBUG.apk
+adb install -r Cadence-1.9.13-DEBUG.apk
 ```
 
 ---
@@ -132,4 +132,4 @@ Requires **JDK 17** and **Android SDK 36** (`minSdk = 26`).
 
 ## Changelog
 
-See [CHANGELOG.md](CHANGELOG.md) for the complete version history (`v1.0.0` → `v1.8.2`).
+See [CHANGELOG.md](CHANGELOG.md) for the complete version history (`v1.0.0` → `v1.9.13`).

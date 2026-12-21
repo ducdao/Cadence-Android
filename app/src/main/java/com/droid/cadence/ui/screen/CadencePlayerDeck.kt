@@ -75,6 +75,9 @@ fun CadencePlayerDeckPane(
     onYouTubeTelemetry: (Int, Int, Boolean, Float) -> Unit,
     onYouTubeTrackEnded: () -> Unit,
     onOpenBpmEditor: (Track) -> Unit,
+    onScanTrackBpm: (Track) -> Unit = {},
+    onCancelLiveBpmScan: () -> Unit = {},
+    onChangeScanDuration: (Int) -> Unit = {},
     onOpenAudioDevicePicker: () -> Unit,
     onToggleFullscreen: () -> Unit,
     onOpenExternalYouTube: (Track) -> Unit,
@@ -257,6 +260,14 @@ fun CadencePlayerDeckPane(
                             }
 
                             CadenceTooltipIconButton(
+                                icon = CadenceIcons.PulseWave,
+                                contentDescription = "Listen and scan song BPM",
+                                tooltipText = "Listen & Scan BPM",
+                                onClick = { onScanTrackBpm(activeTrack) },
+                                modifier = Modifier.testTag("player_scan_bpm_button")
+                            )
+
+                            CadenceTooltipIconButton(
                                 icon = CadenceIcons.Edit,
                                 contentDescription = "Edit song BPM",
                                 tooltipText = "Edit / Tap BPM",
@@ -284,6 +295,14 @@ fun CadencePlayerDeckPane(
                                     onClick = onOpenAudioDevicePicker
                                 )
                             }
+                        }
+
+                        if (state.liveBpmScan != null) {
+                            LiveBpmListeningBanner(
+                                scan = state.liveBpmScan,
+                                onCancel = onCancelLiveBpmScan,
+                                onChangeDuration = onChangeScanDuration
+                            )
                         }
 
                         if (activeTrack.source == TrackSource.YOUTUBE_MUSIC && !activeTrack.videoId.isNullOrBlank()) {

@@ -5,14 +5,20 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -61,6 +67,7 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.droid.cadence.domain.model.AudioOutputDevice
 import com.droid.cadence.domain.model.CadenceSettings
+import com.droid.cadence.domain.model.Playlist
 import com.droid.cadence.domain.model.Track
 import com.droid.cadence.domain.tempo.TempoEngine
 import com.droid.cadence.ui.icons.CadenceIcons
@@ -236,6 +243,8 @@ fun TrackBpmEditorDialog(
     tapTempoBpm: Double?,
     onTapBeat: () -> Unit,
     onResetTap: () -> Unit,
+    onListenScanBpm: (() -> Unit)? = null,
+    onChangeScanDuration: ((Int) -> Unit)? = null,
     onDismiss: () -> Unit,
     onSave: (Double, Boolean) -> Unit,
     onTextFocusChanged: (Boolean) -> Unit
@@ -386,6 +395,80 @@ fun TrackBpmEditorDialog(
                             .pointerHoverIcon(PointerIcon.Hand)
                     ) {
                         Text("Reset", maxLines = 1, softWrap = false)
+                    }
+                }
+
+                if (onListenScanBpm != null) {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        if (onChangeScanDuration != null) {
+                            LazyRow(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                item(key = "dialog_dur_label") {
+                                    Text(
+                                        text = "Listen time:",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        softWrap = false
+                                    )
+                                }
+                                items(CadenceSettings.BPM_SCAN_DURATION_OPTIONS, key = { it }) { sec ->
+                                    val selected = settings.bpmScanDurationSeconds == sec
+                                    Surface(
+                                        onClick = { onChangeScanDuration(sec) },
+                                        shape = CircleShape,
+                                        color = if (selected) {
+                                            MaterialTheme.colorScheme.primary
+                                        } else {
+                                            MaterialTheme.colorScheme.surfaceContainerLowest
+                                        },
+                                        modifier = Modifier
+                                            .minimumInteractiveComponentSize()
+                                            .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                                            .testTag("dialog_scan_duration_$sec")
+                                            .pointerHoverIcon(PointerIcon.Hand)
+                                    ) {
+                                        Box(
+                                            contentAlignment = Alignment.Center,
+                                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                                        ) {
+                                            Text(
+                                                text = "${sec}s",
+                                                style = MaterialTheme.typography.labelMedium,
+                                                color = if (selected) {
+                                                    MaterialTheme.colorScheme.onPrimary
+                                                } else {
+                                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                                },
+                                                maxLines = 1,
+                                                softWrap = false
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        OutlinedButton(
+                            onClick = onListenScanBpm,
+                            shape = CircleShape,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .minimumInteractiveComponentSize()
+                                .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                                .testTag("dialog_listen_scan_bpm_button")
+                                .pointerHoverIcon(PointerIcon.Hand)
+                        ) {
+                            Icon(CadenceIcons.PulseWave, contentDescription = null)
+                            Spacer(Modifier.widthIn(min = 8.dp))
+                            Text(
+                                text = "Listen & Scan BPM (${settings.bpmScanDurationSeconds}s)",
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                        }
                     }
                 }
 
@@ -635,6 +718,204 @@ fun AudioOutputPickerDialog(
                             .pointerHoverIcon(PointerIcon.Hand)
                     ) {
                         Text("Close", maxLines = 1, softWrap = false)
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun PaceSheetPreviewDialog(
+    playlist: Playlist,
+    settings: CadenceSettings,
+    onPrintPdf: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    val totalOrigSec = playlist.tracks.sumOf { it.durationSeconds }
+    val totalAdjSec = playlist.tracks.sumOf {
+        TempoEngine.calculate(it.originalBpm, it.durationSeconds, settings).adjustedDurationSeconds
+    }
+
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        Surface(
+            shape = RoundedCornerShape(28.dp),
+            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+            tonalElevation = 6.dp,
+            modifier = Modifier
+                .padding(horizontal = 16.dp, vertical = 24.dp)
+                .widthIn(max = 580.dp)
+                .fillMaxWidth()
+                .testTag("pace_sheet_dialog")
+                .onPreviewKeyEvent { ev ->
+                    if (ev.type == KeyEventType.KeyDown && ev.key == Key.Escape) {
+                        onDismiss()
+                        true
+                    } else {
+                        false
+                    }
+                }
+        ) {
+            Column(
+                modifier = Modifier.padding(22.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Text(
+                    text = "Run Pace Sheet",
+                    style = MaterialTheme.typography.headlineSmall,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = MaterialTheme.colorScheme.primaryContainer
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 10.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Text(
+                            text = playlist.name,
+                            style = MaterialTheme.typography.titleMedium,
+                            color = MaterialTheme.colorScheme.onPrimaryContainer,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        val runTimeSummary = if (totalOrigSec > 0) {
+                            "${TempoEngine.formatDuration(totalOrigSec)} → ${TempoEngine.formatDuration(totalAdjSec)}"
+                        } else {
+                            "${playlist.tracks.size} songs"
+                        }
+                        Text(
+                            text = "Target ${settings.targetBpm} BPM · $runTimeSummary · ${playlist.tracks.size} ${if (playlist.tracks.size == 1) "song" else "songs"}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.85f),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+
+                // Table header
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "Song",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Text(
+                        text = "Orig",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Text(
+                        text = "Speed",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Text(
+                        text = "Time",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+
+                if (playlist.tracks.isEmpty()) {
+                    Text(
+                        text = "No songs in this playlist yet.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(vertical = 12.dp)
+                    )
+                } else {
+                    LazyColumn(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 340.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        itemsIndexed(playlist.tracks, key = { _, t -> t.id }) { idx, track ->
+                            val calc = TempoEngine.calculate(track.originalBpm, track.durationSeconds, settings)
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 4.dp, vertical = 2.dp),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = "${idx + 1}. ${track.title}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                Text(
+                                    text = track.originalBpm?.let { "${it.roundToInt()}" } ?: "--",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    softWrap = false
+                                )
+                                Text(
+                                    text = if (track.originalBpm != null) TempoEngine.formatRate(calc.playbackRate) else "1.00×",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.primary,
+                                    maxLines = 1,
+                                    softWrap = false
+                                )
+                                Text(
+                                    text = if (track.durationSeconds > 0) TempoEngine.formatDuration(calc.adjustedDurationSeconds) else "--",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    softWrap = false
+                                )
+                            }
+                        }
+                    }
+                }
+
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.End),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    TextButton(
+                        onClick = onDismiss,
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                            .pointerHoverIcon(PointerIcon.Hand)
+                    ) {
+                        Text("Close", maxLines = 1, softWrap = false)
+                    }
+                    Button(
+                        onClick = onPrintPdf,
+                        shape = CircleShape,
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                            .testTag("pace_sheet_print_button")
+                            .pointerHoverIcon(PointerIcon.Hand)
+                    ) {
+                        Text("Print / Save PDF", maxLines = 1, softWrap = false)
                     }
                 }
             }

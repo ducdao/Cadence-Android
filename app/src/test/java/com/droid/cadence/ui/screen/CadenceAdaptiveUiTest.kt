@@ -16,6 +16,7 @@ import androidx.compose.ui.test.junit4.StateRestorationTester
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.onAllNodesWithTag
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -192,7 +193,9 @@ class CadenceAdaptiveUiTest {
         composeRule.waitForIdle()
         assertEquals(0, composeRule.onAllNodesWithTag("shortcuts_dialog").fetchSemanticsNodes().size)
 
-        // Open Import dialog: TextField gets initial focus and yields letters/Space without toggling playback
+        // Open Import dialog from Library pane: TextField gets initial focus and yields letters/Space without toggling playback
+        composeRule.onNodeWithTag("rail_library").performClick()
+        composeRule.waitForIdle()
         composeRule.onNodeWithTag("import_playlist_button").performClick()
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("import_url_field").assertIsFocused()
@@ -257,6 +260,8 @@ class CadenceAdaptiveUiTest {
                 )
             }
         }
+        composeRule.onNodeWithTag("rail_library").performClick()
+        composeRule.waitForIdle()
         composeRule.onNodeWithTag("import_playlist_button").performClick()
         composeRule.waitForIdle()
         val draft = "https://music.youtube.com/playlist?list=PLSurvivesRecreate"
@@ -437,13 +442,19 @@ class CadenceAdaptiveUiTest {
         }
         composeRule.waitForIdle()
 
+        // Import YouTube Link button must NOT appear on the Queue tab
+        assertEquals(0, composeRule.onAllNodesWithTag("import_playlist_button").fetchSemanticsNodes().size)
+
+        // Navigate to Library tab: Import YouTube Link sits full-width above Export/Restore, and standalone "YouTube" button is removed
+        composeRule.onNodeWithTag("nav_library").performClick()
+        composeRule.waitForIdle()
+        assertEquals(0, composeRule.onAllNodesWithText("YouTube").fetchSemanticsNodes().size)
+
         val importBounds = composeRule.onNodeWithTag("import_playlist_button").getUnclippedBoundsInRoot()
-        val listBounds = composeRule.onNodeWithTag("primary_track_list").getUnclippedBoundsInRoot()
-        val navBounds = composeRule.onNodeWithTag("compact_bottom_nav").getUnclippedBoundsInRoot()
+        val exportRowBounds = composeRule.onNodeWithTag("library_export_restore_row").getUnclippedBoundsInRoot()
 
         assertTrue("Expected Import button to span nearly full width (>= 280.dp), got ${importBounds.width}", importBounds.width >= 280.dp)
-        assertTrue("Expected Import button below track list (${importBounds.top} >= ${listBounds.bottom})", importBounds.top >= listBounds.bottom)
-        assertTrue("Expected Import button above bottom nav (${importBounds.bottom} <= ${navBounds.top})", importBounds.bottom <= navBounds.top)
+        assertTrue("Expected Import button above Export/Restore (${importBounds.bottom} <= ${exportRowBounds.top})", importBounds.bottom <= exportRowBounds.top)
 
         // Import a link and verify URL field is cleared on next open after successful import
         val link = "https://youtube.com/playlist?list=PLRunning170"
@@ -455,7 +466,7 @@ class CadenceAdaptiveUiTest {
         composeRule.waitUntil(3000) { vm.uiState.value.importSuccessVersion > 0 }
         composeRule.waitForIdle()
 
-        // Reopen Import dialog — URL field must be cleared
+        // Reopen Import dialog from Library tab — URL field must be cleared
         composeRule.onNodeWithTag("import_playlist_button").performClick()
         composeRule.waitForIdle()
         val urlText = composeRule.onNodeWithTag("import_url_field")
@@ -505,5 +516,390 @@ class CadenceAdaptiveUiTest {
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("preset_175").assertIsDisplayed()
         assertEquals(0, composeRule.onAllNodesWithTag("preset_150").fetchSemanticsNodes().size)
+    }
+
+    @Test
+    @Config(qualifiers = "w360dp-h800dp")
+    fun queueOverflowMenu_deletesActivePlaylistAfterConfirmation() {
+        val vm = createViewModel()
+        composeRule.setContent {
+            CadenceTheme {
+                CadenceApp(
+                    viewModel = vm,
+                    windowLayoutInfo = null,
+                    isInPictureInPicture = false,
+                    isFullscreen = false,
+                    onToggleFullscreen = {},
+                    onPickLocalAudio = {},
+                    onExportSnapshot = {},
+                    onImportSnapshot = {},
+                    onOpenNewWindow = {},
+                    onOpenExternalYouTube = {},
+                    onCopyDroppedUri = {}
+                )
+            }
+        }
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("empty_calibration_button").performClick()
+        composeRule.waitUntil(3000) { vm.uiState.value.activePlaylist != null }
+        composeRule.waitForIdle()
+        assertEquals(1, vm.uiState.value.playlists.size)
+
+        // Open 3-dot overflow menu on Queue tab, tap Delete Playlist, and confirm
+        composeRule.onNodeWithTag("queue_overflow_button").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("menu_delete_playlist").assertIsDisplayed().performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("confirm_delete_playlist_button").assertIsDisplayed().performClick()
+        composeRule.waitUntil(3000) { vm.uiState.value.playlists.isEmpty() }
+        assertEquals(0, vm.uiState.value.playlists.size)
+    }
+
+    @Test
+    @Config(qualifiers = "w360dp-h800dp")
+    fun liveBpmListeningBanner_displaysProgressAndCancelsCleanly() {
+        val vm = createViewModel()
+        composeRule.setContent {
+            CadenceTheme {
+                CadenceApp(
+                    viewModel = vm,
+                    windowLayoutInfo = null,
+                    isInPictureInPicture = false,
+                    isFullscreen = false,
+                    onToggleFullscreen = {},
+                    onPickLocalAudio = {},
+                    onExportSnapshot = {},
+                    onImportSnapshot = {},
+                    onOpenNewWindow = {},
+                    onOpenExternalYouTube = {},
+                    onCopyDroppedUri = {}
+                )
+            }
+        }
+        composeRule.waitForIdle()
+
+        vm.importYouTubePlaylist("https://youtube.com/playlist?list=PL1234567890")
+        composeRule.waitUntil(3000) { vm.uiState.value.activeTrack != null }
+        val track = vm.uiState.value.activeTrack!!
+
+        vm.scanTrackBpm(track.id)
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("live_bpm_listening_banner").assertIsDisplayed()
+        assertEquals(15, vm.uiState.value.liveBpmScan?.targetSeconds)
+        assertAllClickablesAtLeast48Dp()
+
+        // Tapping a different listen duration chip (e.g. 20s) updates active scan & setting
+        composeRule.onNodeWithTag("listen_duration_chip_20").assertIsDisplayed().performClick()
+        composeRule.waitForIdle()
+        assertEquals(20, vm.uiState.value.settings.bpmScanDurationSeconds)
+        assertEquals(20, vm.uiState.value.liveBpmScan?.targetSeconds)
+
+        composeRule.onNodeWithTag("cancel_live_scan_button").performClick()
+        composeRule.waitForIdle()
+        assertEquals(0, composeRule.onAllNodesWithTag("live_bpm_listening_banner").fetchSemanticsNodes().size)
+    }
+
+    @Test
+    @Config(qualifiers = "w360dp-h800dp")
+    fun libraryTab_reordersPlaylistsViaOverflowMenuAndKeeps48DpTargets() {
+        val vm = createViewModel()
+        composeRule.setContent {
+            CadenceTheme {
+                CadenceApp(
+                    viewModel = vm,
+                    windowLayoutInfo = null,
+                    isInPictureInPicture = false,
+                    isFullscreen = false,
+                    onToggleFullscreen = {},
+                    onPickLocalAudio = {},
+                    onExportSnapshot = {},
+                    onImportSnapshot = {},
+                    onOpenNewWindow = {},
+                    onOpenExternalYouTube = {},
+                    onCopyDroppedUri = {}
+                )
+            }
+        }
+        composeRule.waitForIdle()
+
+        vm.importYouTubePlaylist("PL1")
+        composeRule.waitUntil(3000) { vm.uiState.value.playlists.size == 1 }
+        vm.generateCalibrationTracks()
+        composeRule.waitUntil(3000) { vm.uiState.value.playlists.size == 2 }
+        val firstId = vm.uiState.value.playlists[0].id
+        val secondId = vm.uiState.value.playlists[1].id
+
+        // Navigate to Library tab
+        composeRule.onNodeWithTag("nav_library").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("playlist_drag_grip_$firstId").assertIsDisplayed()
+        assertAllClickablesAtLeast48Dp()
+
+        // Move the second playlist up via its overflow menu
+        composeRule.onNodeWithTag("playlist_menu_$secondId").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("playlist_move_up_$secondId").assertIsDisplayed().performClick()
+        composeRule.waitForIdle()
+
+        assertEquals(listOf(secondId, firstId), vm.uiState.value.playlists.map { it.id })
+    }
+
+    @Test
+    @Config(qualifiers = "w360dp-h800dp")
+    fun queueOverflowMenu_rescanAllBpmsShowsConfirmationBeforeStartingSequentialListen() {
+        val vm = createViewModel()
+        composeRule.setContent {
+            CadenceTheme {
+                CadenceApp(
+                    viewModel = vm,
+                    windowLayoutInfo = null,
+                    isInPictureInPicture = false,
+                    isFullscreen = false,
+                    onToggleFullscreen = {},
+                    onPickLocalAudio = {},
+                    onExportSnapshot = {},
+                    onImportSnapshot = {},
+                    onOpenNewWindow = {},
+                    onOpenExternalYouTube = {},
+                    onCopyDroppedUri = {}
+                )
+            }
+        }
+        composeRule.waitForIdle()
+
+        vm.importYouTubePlaylist("https://youtube.com/playlist?list=PL1234567890")
+        composeRule.waitUntil(3000) { vm.uiState.value.activePlaylist != null }
+        composeRule.waitForIdle()
+
+        // Open 3-dot overflow menu -> tap Rescan All BPMs -> must show confirmation dialog first
+        composeRule.onNodeWithTag("queue_overflow_button").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("menu_rescan_all_bpms").assertIsDisplayed().performClick()
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("confirm_rescan_all_dialog").assertIsDisplayed()
+        assertEquals("Must wait for user confirmation before starting scan", null, vm.uiState.value.liveBpmScan)
+
+        // Confirm -> starts sequential live listening starting at song 1 of 3
+        composeRule.onNodeWithTag("confirm_rescan_all_button").assertIsDisplayed().performClick()
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("live_bpm_listening_banner").assertIsDisplayed()
+        assertEquals(1, vm.uiState.value.liveBpmScan?.batchIndex)
+        assertEquals(3, vm.uiState.value.liveBpmScan?.batchTotal)
+        assertAllClickablesAtLeast48Dp()
+
+        vm.cancelLiveBpmScan(silent = true)
+    }
+
+    @Test
+    @Config(qualifiers = "w360dp-h800dp")
+    fun libraryTab_longPressAndDragPlaylistDown_reordersListLive() {
+        val vm = createViewModel()
+        composeRule.setContent {
+            CadenceTheme {
+                CadenceApp(
+                    viewModel = vm,
+                    windowLayoutInfo = null,
+                    isInPictureInPicture = false,
+                    isFullscreen = false,
+                    onToggleFullscreen = {},
+                    onPickLocalAudio = {},
+                    onExportSnapshot = {},
+                    onImportSnapshot = {},
+                    onOpenNewWindow = {},
+                    onOpenExternalYouTube = {},
+                    onCopyDroppedUri = {}
+                )
+            }
+        }
+        composeRule.waitForIdle()
+
+        vm.importYouTubePlaylist("PL1")
+        composeRule.waitUntil(3000) { vm.uiState.value.playlists.size == 1 }
+        vm.generateCalibrationTracks()
+        composeRule.waitUntil(3000) { vm.uiState.value.playlists.size == 2 }
+        val firstId = vm.uiState.value.playlists[0].id
+        val secondId = vm.uiState.value.playlists[1].id
+
+        composeRule.onNodeWithTag("nav_library").performClick()
+        composeRule.waitForIdle()
+
+        // Tap-and-hold on the first playlist row and drag downward past the second playlist
+        composeRule.onNodeWithTag("library_playlist_row_$firstId").performTouchInput {
+            down(center)
+            advanceEventTime(650L)
+            moveBy(Offset(0f, 30f), delayMillis = 40L)
+            moveBy(Offset(0f, 90f), delayMillis = 40L)
+            moveBy(Offset(0f, 90f), delayMillis = 40L)
+            up()
+        }
+        composeRule.waitForIdle()
+
+        assertEquals(
+            "Expected long-press drag downward to swap playlists live",
+            listOf(secondId, firstId),
+            vm.uiState.value.playlists.map { it.id }
+        )
+    }
+
+    @Test
+    @Config(qualifiers = "w360dp-h800dp")
+    fun queueSpeedPill_showsSongOriginalBpmInsteadOfTargetBpm() {
+        val vm = createViewModel()
+        composeRule.setContent {
+            CadenceTheme {
+                CadenceApp(
+                    viewModel = vm,
+                    windowLayoutInfo = null,
+                    isInPictureInPicture = false,
+                    isFullscreen = false,
+                    onToggleFullscreen = {},
+                    onPickLocalAudio = {},
+                    onExportSnapshot = {},
+                    onImportSnapshot = {},
+                    onOpenNewWindow = {},
+                    onOpenExternalYouTube = {},
+                    onCopyDroppedUri = {}
+                )
+            }
+        }
+        composeRule.waitForIdle()
+
+        vm.generateCalibrationTracks()
+        composeRule.waitUntil(3000) { vm.uiState.value.activePlaylist != null }
+        composeRule.waitForIdle()
+
+        // Calibration playlist has 128 BPM (direct) and 85 BPM (half-time) tracks at 170 BPM target
+        composeRule.onNodeWithText("128 BPM").assertIsDisplayed()
+        composeRule.onNodeWithText("½× · 85 BPM").assertIsDisplayed()
+
+        // YouTube song row secondary text omits "YT Music" and duplicate BPM
+        vm.importYouTubePlaylist("https://youtube.com/playlist?list=PL1234567890")
+        composeRule.waitUntil(3000) { vm.uiState.value.activePlaylist?.source == com.droid.cadence.domain.model.TrackSource.YOUTUBE_MUSIC }
+        composeRule.waitForIdle()
+        assertEquals(0, composeRule.onAllNodesWithText("YT Music", substring = true).fetchSemanticsNodes().size)
+    }
+
+    @Test
+    @Config(qualifiers = "w360dp-h800dp")
+    fun queueTab_rowsSpanFullWidth_andDraggingGripReordersSongsLive() {
+        val vm = createViewModel()
+        composeRule.setContent {
+            CadenceTheme {
+                CadenceApp(
+                    viewModel = vm,
+                    windowLayoutInfo = null,
+                    isInPictureInPicture = false,
+                    isFullscreen = false,
+                    onToggleFullscreen = {},
+                    onPickLocalAudio = {},
+                    onExportSnapshot = {},
+                    onImportSnapshot = {},
+                    onOpenNewWindow = {},
+                    onOpenExternalYouTube = {},
+                    onCopyDroppedUri = {}
+                )
+            }
+        }
+        composeRule.waitForIdle()
+
+        vm.generateCalibrationTracks()
+        composeRule.waitUntil(3000) { vm.uiState.value.activePlaylist != null }
+        composeRule.waitForIdle()
+
+        val tracks = vm.uiState.value.activePlaylist!!.tracks
+        val firstId = tracks[0].id
+        val secondId = tracks[1].id
+
+        // Song row must span the full width of the track list (no right-side scrollbar gap on phone)
+        val listBounds = composeRule.onNodeWithTag("primary_track_list").getUnclippedBoundsInRoot()
+        val rowBounds = composeRule.onNodeWithTag("track_row_$firstId").getUnclippedBoundsInRoot()
+        assertTrue(
+            "Expected song row right (${rowBounds.right}) to reach list right (${listBounds.right}) without extra gutter",
+            (listBounds.right - rowBounds.right) <= 2.dp
+        )
+
+        // Drag the first song's drag handle downward past the second song -> swaps live
+        composeRule.onNodeWithTag("drag_grip_$firstId").performTouchInput {
+            down(center)
+            moveBy(Offset(0f, 30f), delayMillis = 40L)
+            moveBy(Offset(0f, 90f), delayMillis = 40L)
+            moveBy(Offset(0f, 90f), delayMillis = 40L)
+            up()
+        }
+        composeRule.waitForIdle()
+
+        assertEquals(
+            "Expected dragging track grip downward to swap songs live",
+            listOf(secondId, firstId),
+            vm.uiState.value.activePlaylist!!.tracks.map { it.id }
+        )
+    }
+
+    @Test
+    @Config(qualifiers = "w360dp-h800dp")
+    fun paceSheetMenu_opensInAppPreviewDialog_andGeneratesValidMultiPagePdf() {
+        var printCalled = false
+        val vm = createViewModel()
+        composeRule.setContent {
+            CadenceTheme {
+                CadenceApp(
+                    viewModel = vm,
+                    windowLayoutInfo = null,
+                    isInPictureInPicture = false,
+                    isFullscreen = false,
+                    onToggleFullscreen = {},
+                    onPickLocalAudio = {},
+                    onExportSnapshot = {},
+                    onImportSnapshot = {},
+                    onOpenNewWindow = {},
+                    onOpenExternalYouTube = {},
+                    onPrintRequested = { printCalled = true },
+                    onCopyDroppedUri = {}
+                )
+            }
+        }
+        composeRule.waitForIdle()
+
+        vm.generateCalibrationTracks()
+        composeRule.waitUntil(3000) { vm.uiState.value.activePlaylist != null }
+        composeRule.waitForIdle()
+
+        val playlist = vm.uiState.value.activePlaylist!!
+        val settings = vm.uiState.value.settings
+
+        // Verify pagination for large playlists and direct Canvas rendering of page 1
+        val manyTracks = List(55) { idx ->
+            playlist.tracks.first().copy(id = "t_$idx", position = idx, title = "Run Track ${idx + 1}")
+        }
+        val slices = com.droid.cadence.ui.components.CadencePrintHelper.paginateTracks(manyTracks, 792f)
+        assertTrue("Expected multi-page pagination for 55 tracks, got ${slices.size} pages", slices.size >= 2)
+        assertEquals(55, slices.sumOf { it.tracks.size })
+        val bmp = android.graphics.Bitmap.createBitmap(612, 792, android.graphics.Bitmap.Config.ARGB_8888)
+        com.droid.cadence.ui.components.CadencePrintHelper.drawPaceSheetPage(
+            canvas = android.graphics.Canvas(bmp),
+            pageWidth = 612f,
+            pageHeight = 792f,
+            playlist = playlist,
+            settings = settings,
+            pageTracks = playlist.tracks,
+            startTrackNumber = 1,
+            pageNumber = 1,
+            totalPages = 1
+        )
+        bmp.recycle()
+
+        // Open Queue 3-dot overflow menu -> Pace Sheet -> shows in-app preview dialog with Print/Save PDF button
+        composeRule.onNodeWithTag("queue_overflow_button").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("menu_pace_sheet").assertIsDisplayed().performClick()
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("pace_sheet_dialog").assertIsDisplayed()
+        composeRule.onNodeWithTag("pace_sheet_print_button").assertIsDisplayed().performClick()
+        composeRule.waitForIdle()
+        assertTrue("Expected Print / Save PDF button inside Pace Sheet dialog to trigger printing", printCalled)
     }
 }

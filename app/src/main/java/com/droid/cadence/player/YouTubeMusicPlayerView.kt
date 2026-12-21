@@ -69,7 +69,10 @@ class BackgroundCapableWebView(context: Context) : WebView(context) {
 
 class CadenceWebBridge(
     private val onPlaybackTelemetry: (positionSec: Int, durationSec: Int, playing: Boolean, appliedRate: Float) -> Unit,
-    private val onTrackEnded: () -> Unit
+    private val onTrackEnded: () -> Unit,
+    private val onListenProgress: (scanId: String, progress: Float, elapsedMs: Int, audioLevel: Float, playbackRate: Float) -> Unit = { _, _, _, _, _ -> },
+    private val onListenResult: (scanId: String, fluxCsv: String, frameRate: Double, avgPlaybackRate: Float) -> Unit = { _, _, _, _ -> },
+    private val onListenFallback: (scanId: String, reason: String) -> Unit = { _, _ -> }
 ) {
     @JavascriptInterface
     fun reportState(positionSec: Double, durationSec: Double, playing: Boolean, appliedRate: Double) {
@@ -84,6 +87,43 @@ class CadenceWebBridge(
     @JavascriptInterface
     fun reportEnded() {
         onTrackEnded()
+    }
+
+    @JavascriptInterface
+    fun reportListenProgress(
+        scanId: String,
+        progress: Double,
+        elapsedMs: Int,
+        audioLevel: Double,
+        playbackRate: Double
+    ) {
+        onListenProgress(
+            scanId,
+            progress.toFloat().coerceIn(0f, 1f),
+            elapsedMs.coerceAtLeast(0),
+            audioLevel.toFloat().coerceIn(0f, 1f),
+            playbackRate.toFloat().coerceIn(0.5f, 2.0f)
+        )
+    }
+
+    @JavascriptInterface
+    fun reportListenResult(
+        scanId: String,
+        fluxCsv: String,
+        frameRate: Double,
+        avgPlaybackRate: Double
+    ) {
+        onListenResult(
+            scanId,
+            fluxCsv,
+            frameRate,
+            avgPlaybackRate.toFloat().coerceIn(0.5f, 2.0f)
+        )
+    }
+
+    @JavascriptInterface
+    fun reportListenFallback(scanId: String, reason: String) {
+        onListenFallback(scanId, reason)
     }
 }
 
@@ -235,7 +275,8 @@ object YouTubeSpeedScript {
                 if (window.__cadenceShouldPlay) {
                   applyAudioSaverQuality();
                   ensureUnmuted(v);
-                  if (window.__cadenceBgMode && v.paused && !v.ended) {
+                  var inTransition = !!window.__cadenceBgMode || (Date.now() - (window.__cadenceLastReparentAt || 0)) < 2500;
+                  if (inTransition && v.paused && !v.ended) {
                     v.play().catch(function(){});
                   }
                 }
@@ -262,14 +303,17 @@ object YouTubeSpeedScript {
                     }
                   });
                   v.addEventListener('pause', function() {
-                    reportVideoState(v, true);
-                    var inBg = !!window.__cadenceBgMode || (Date.now() - (window.__cadenceLastBgEvent || 0)) < 3500;
-                    if (window.__cadenceShouldPlay && inBg && !v.ended) {
+                    var inBgOrReparent = !!window.__cadenceBgMode ||
+                      (Date.now() - (window.__cadenceLastBgEvent || 0)) < 3500 ||
+                      (Date.now() - (window.__cadenceLastReparentAt || 0)) < 2500;
+                    if (window.__cadenceShouldPlay && inBgOrReparent && !v.ended) {
                       setTimeout(function() {
                         if (window.__cadenceShouldPlay && v.paused && !v.ended) {
                           v.play().catch(function(){});
                         }
-                      }, 160);
+                      }, 120);
+                    } else {
+                      reportVideoState(v, true);
                     }
                   });
                   v.addEventListener('ended', function() {
@@ -343,6 +387,37 @@ object YouTubeSpeedScript {
     fun buildTelemetryEnabledScript(enabled: Boolean): String = """
         (function() {
           window.__cadenceTelemetryEnabled = ${if (enabled) "true" else "false"};
+          ${if (enabled) """
+          var v = document.querySelector('video');
+          if (v && window.__cadenceShouldPlay && (Date.now() - (window.__cadenceLastReparentAt || 0)) < 2500 && v.paused && !v.ended) {
+            v.play().catch(function(){});
+          }
+          if (window.__cadenceApplyFn) {
+            window.__cadenceApplyFn();
+          }
+          """.trimIndent() else ""}
+        })();
+    """.trimIndent()
+
+    fun buildReparentGuardScript(): String = """
+        (function() {
+          window.__cadenceLastReparentAt = Date.now();
+        })();
+    """.trimIndent()
+
+    fun buildResumeAfterReparentScript(): String = """
+        (function() {
+          window.__cadenceLastReparentAt = Date.now();
+          if (!window.__cadenceShouldPlay) return;
+          var v = document.querySelector('video');
+          if (v) {
+            if (Math.abs(v.playbackRate - (window.__cadenceTargetRate || 1.0)) > 0.02) {
+              v.playbackRate = window.__cadenceTargetRate || 1.0;
+            }
+            if (v.paused && !v.ended) {
+              v.play().catch(function(){});
+            }
+          }
         })();
     """.trimIndent()
 
@@ -354,6 +429,227 @@ object YouTubeSpeedScript {
           }
         })();
     """.trimIndent()
+
+    /**
+     * Stops any active Web Audio live BPM listening session without disturbing video playback.
+     */
+    fun buildLiveListenStopScript(): String = """
+        (function() {
+          var st = window.__cadenceListenState;
+          if (!st) return;
+          st.active = false;
+          try { if (st.waitTimer) clearInterval(st.waitTimer); } catch (e) {}
+          try { if (st.sampleTimer) clearInterval(st.sampleTimer); } catch (e) {}
+          try {
+            if (st.stream && typeof st.stream.getTracks === 'function') {
+              var tracks = st.stream.getTracks();
+              for (var i = 0; i < tracks.length; i++) {
+                try { tracks[i].stop(); } catch (e) {}
+              }
+            }
+          } catch (e) {}
+          try { if (st.ctx && typeof st.ctx.close === 'function') st.ctx.close().catch(function(){}); } catch (e) {}
+          window.__cadenceListenState = null;
+        })();
+    """.trimIndent()
+
+    /**
+     * Listens to the playing HTML5 <video> element via read-only video.captureStream() +
+     * AudioContext AnalyserNode (NEVER createMediaElementSource, so audio output is never muted
+     * or disrupted even on cross-origin progressive videos). Computes multi-band perceptual
+     * spectral flux frames (~50 Hz) for [targetDurationMs] of audible audio and sends them to
+     * CadenceBridge for on-device BPM estimation. Automatically triggers reportListenFallback if
+     * Web Audio capture is unavailable or silent (CORS/MSE restriction).
+     */
+    fun buildLiveListenStartScript(scanId: String, targetDurationMs: Int = 15000): String {
+        val safeId = scanId.replace("\\", "").replace("'", "")
+        val safeDuration = targetDurationMs.coerceIn(4000, 35000)
+        return buildLiveListenStopScript() + "\n" + """
+            (function() {
+              var scanId = '$safeId';
+              var targetMs = $safeDuration;
+              var st = { id: scanId, active: true, waitTimer: null, sampleTimer: null, ctx: null, stream: null };
+              window.__cadenceListenState = st;
+
+              function cleanup() {
+                st.active = false;
+                try { if (st.waitTimer) clearInterval(st.waitTimer); } catch (e) {}
+                try { if (st.sampleTimer) clearInterval(st.sampleTimer); } catch (e) {}
+                try {
+                  if (st.stream && typeof st.stream.getTracks === 'function') {
+                    var tracks = st.stream.getTracks();
+                    for (var i = 0; i < tracks.length; i++) {
+                      try { tracks[i].stop(); } catch (e) {}
+                    }
+                  }
+                } catch (e) {}
+                try { if (st.ctx && typeof st.ctx.close === 'function') st.ctx.close().catch(function(){}); } catch (e) {}
+                if (window.__cadenceListenState === st) window.__cadenceListenState = null;
+              }
+
+              function fallback(reason) {
+                if (!st.active) return;
+                cleanup();
+                if (window.CadenceBridge && typeof window.CadenceBridge.reportListenFallback === 'function') {
+                  window.CadenceBridge.reportListenFallback(scanId, reason || 'unavailable');
+                }
+              }
+
+              function startAnalyser(v) {
+                if (!st.active) return;
+                var AudioCtx = window.AudioContext || window.webkitAudioContext;
+                if (!AudioCtx) {
+                  fallback('no_audio_context');
+                  return;
+                }
+                var stream = null;
+                try {
+                  if (typeof v.captureStream === 'function') {
+                    stream = v.captureStream();
+                  } else if (typeof v.mozCaptureStream === 'function') {
+                    stream = v.mozCaptureStream();
+                  }
+                } catch (e) {
+                  fallback('capture_security_error');
+                  return;
+                }
+                if (!stream) {
+                  fallback('capture_unsupported');
+                  return;
+                }
+                st.stream = stream;
+
+                var ctx = null;
+                var analyser = null;
+                try {
+                  ctx = new AudioCtx();
+                  st.ctx = ctx;
+                  if (ctx.state === 'suspended' && typeof ctx.resume === 'function') {
+                    ctx.resume().catch(function(){});
+                  }
+                  var src = ctx.createMediaStreamSource(stream);
+                  analyser = ctx.createAnalyser();
+                  analyser.fftSize = 1024;
+                  analyser.smoothingTimeConstant = 0.0;
+                  src.connect(analyser);
+                } catch (e) {
+                  fallback('web_audio_connect_failed');
+                  return;
+                }
+
+                var binCount = analyser.frequencyBinCount;
+                var dbBins = new Float32Array(binCount);
+                var prevLog = new Float64Array(binCount);
+                var binHz = (ctx.sampleRate || 44100) / 1024.0;
+                var weights = new Float64Array(binCount);
+                for (var k = 1; k < binCount; k++) {
+                  var f = k * binHz;
+                  weights[k] = (f < 40) ? 0.20 : (f < 260) ? 1.70 : (f < 1200) ? 0.75 : (f < 5500) ? 1.25 : 0.70;
+                }
+
+                var flux = [];
+                var playingCheckMs = 0;
+                var nonSilentFrames = 0;
+                var audioStarted = false;
+                var captureStartPerf = 0;
+                var lastTickPerf = performance.now();
+                var lastProgressSent = 0;
+                var rateSum = 0;
+                var rateCount = 0;
+
+                st.sampleTimer = setInterval(function() {
+                  if (!st.active) return;
+                  var now = performance.now();
+                  var dt = Math.min(100, Math.max(5, now - lastTickPerf));
+                  lastTickPerf = now;
+
+                  if (!v || v.paused || v.ended || v.readyState < 3) {
+                    return;
+                  }
+                  if (ctx.state === 'suspended') {
+                    ctx.resume().catch(function(){});
+                  }
+
+                  // Use unclipped float dB spectrum -> linear amplitude (avoids -30 dB clipping on loud EDM/pop mixes)
+                  analyser.getFloatFrequencyData(dbBins);
+                  var energySum = 0;
+                  var frameFlux = 0;
+                  for (var k = 1; k < binCount; k++) {
+                    var db = dbBins[k];
+                    var linMag = (isFinite(db) && db > -110.0) ? Math.pow(10.0, db / 20.0) : 0.0;
+                    energySum += linMag;
+                    // Scale linear amplitude to match AudioBpmAnalyzer's 512-point STFT scaling before log1p(25*mag)
+                    var logMag = Math.log(1.0 + 25.0 * (linMag * 256.0));
+                    var diff = logMag - prevLog[k];
+                    if (diff > 0) frameFlux += diff * weights[k];
+                    prevLog[k] = logMag;
+                  }
+                  var avgEnergy = energySum / Math.max(1, binCount - 1);
+                  playingCheckMs += dt;
+                  if (avgEnergy > 0.00015) {
+                    nonSilentFrames++;
+                  }
+
+                  // Detect CORS-tainted or silent captureStream quickly (within 2.0s of active playback)
+                  if (playingCheckMs >= 2000 && nonSilentFrames < 8) {
+                    fallback('silent_web_audio');
+                    return;
+                  }
+
+                  // Wait past silent intro before starting the timed capture window
+                  if (!audioStarted) {
+                    if (avgEnergy > 0.0006 || (playingCheckMs >= 1600 && nonSilentFrames >= 8)) {
+                      audioStarted = true;
+                      captureStartPerf = now;
+                    } else {
+                      return;
+                    }
+                  }
+
+                  flux.push(frameFlux.toFixed(3));
+                  var curRate = (v.playbackRate && isFinite(v.playbackRate)) ? v.playbackRate : 1.0;
+                  rateSum += curRate;
+                  rateCount++;
+
+                  var elapsedMs = Math.max(0, Math.round(now - captureStartPerf));
+                  var progress = Math.min(1.0, elapsedMs / targetMs);
+                  var level = Math.min(1.0, Math.sqrt(avgEnergy * 18.0));
+
+                  if (now - lastProgressSent >= 220) {
+                    lastProgressSent = now;
+                    if (window.CadenceBridge && typeof window.CadenceBridge.reportListenProgress === 'function') {
+                      window.CadenceBridge.reportListenProgress(scanId, progress, elapsedMs, level, curRate);
+                    }
+                  }
+
+                  if (elapsedMs >= targetMs && flux.length >= 140) {
+                    var actualSec = Math.max(3.0, (now - captureStartPerf) / 1000.0);
+                    var measuredFrameRate = flux.length / actualSec;
+                    var avgRate = rateCount > 0 ? (rateSum / rateCount) : 1.0;
+                    var csv = flux.join(',');
+                    cleanup();
+                    if (window.CadenceBridge && typeof window.CadenceBridge.reportListenResult === 'function') {
+                      window.CadenceBridge.reportListenResult(scanId, csv, measuredFrameRate, avgRate);
+                    }
+                  }
+                }, 20);
+              }
+
+              var waitStarted = Date.now();
+              st.waitTimer = setInterval(function() {
+                if (!st.active) return;
+                var v = document.querySelector('video');
+                if (v && !v.paused && !v.ended && v.readyState >= 3) {
+                  clearInterval(st.waitTimer);
+                  st.waitTimer = null;
+                  startAnalyser(v);
+                } else if (Date.now() - waitStarted > 9000) {
+                  fallback('video_playback_timeout');
+                }
+              }, 120);
+            })();
+        """.trimIndent()
+    }
 }
 
 /**
@@ -373,10 +669,18 @@ class RetainedYouTubeWebViewController(context: Context) {
     private var currentAudioSaver: Boolean = true
     private var telemetryEnabled: Boolean = true
     private var webViewSleeping: Boolean = false
+    private var hasEverAttached: Boolean = false
     private var pendingSleepRunnable: Runnable? = null
+    private var pendingReparentResumeRunnable: Runnable? = null
 
     private var telemetryCallback: ((Int, Int, Boolean, Float) -> Unit)? = null
     private var endedCallback: (() -> Unit)? = null
+    private var listenProgressCallback: ((String, Float, Int, Float, Float) -> Unit)? = null
+    private var listenResultCallback: ((String, String, Double, Float) -> Unit)? = null
+    private var listenFallbackCallback: ((String, String) -> Unit)? = null
+    private var activeListenScanId: String? = null
+    private var activeListenDurationMs: Int = 15000
+    private var isPageLoading: Boolean = false
 
     init {
         // CRITICAL: Never let Android waive/downgrade the WebView renderer process priority when
@@ -409,6 +713,21 @@ class RetainedYouTubeWebViewController(context: Context) {
                 },
                 onTrackEnded = {
                     webView.post { endedCallback?.invoke() }
+                },
+                onListenProgress = { scanId, progress, elapsedMs, level, rate ->
+                    webView.post { listenProgressCallback?.invoke(scanId, progress, elapsedMs, level, rate) }
+                },
+                onListenResult = { scanId, fluxCsv, frameRate, avgRate ->
+                    webView.post {
+                        if (activeListenScanId == scanId) activeListenScanId = null
+                        listenResultCallback?.invoke(scanId, fluxCsv, frameRate, avgRate)
+                    }
+                },
+                onListenFallback = { scanId, reason ->
+                    webView.post {
+                        if (activeListenScanId == scanId) activeListenScanId = null
+                        listenFallbackCallback?.invoke(scanId, reason)
+                    }
                 }
             ),
             "CadenceBridge"
@@ -427,6 +746,7 @@ class RetainedYouTubeWebViewController(context: Context) {
 
             override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
                 super.onPageStarted(view, url, favicon)
+                isPageLoading = true
                 view?.evaluateJavascript(
                     YouTubeSpeedScript.buildBackgroundVisibilityShim() + "\n" +
                         YouTubeSpeedScript.buildCleanPlayerCssScript(),
@@ -436,6 +756,10 @@ class RetainedYouTubeWebViewController(context: Context) {
 
             override fun onPageFinished(view: WebView?, url: String?) {
                 super.onPageFinished(view, url)
+                isPageLoading = false
+                val listenScript = activeListenScanId?.let { id ->
+                    "\n" + YouTubeSpeedScript.buildLiveListenStartScript(id, activeListenDurationMs)
+                }.orEmpty()
                 view?.evaluateJavascript(
                     YouTubeSpeedScript.buildTelemetryEnabledScript(telemetryEnabled) + "\n" +
                         YouTubeSpeedScript.buildEnforcementScript(
@@ -445,7 +769,7 @@ class RetainedYouTubeWebViewController(context: Context) {
                             repeatOne = currentRepeatOne,
                             ensureUnmute = true,
                             audioSaverMode = currentAudioSaver
-                        ),
+                        ) + listenScript,
                     null
                 )
             }
@@ -454,10 +778,36 @@ class RetainedYouTubeWebViewController(context: Context) {
 
     fun bindCallbacks(
         onTelemetry: (Int, Int, Boolean, Float) -> Unit,
-        onEnded: () -> Unit
+        onEnded: () -> Unit,
+        onListenProgress: (scanId: String, progress: Float, elapsedMs: Int, audioLevel: Float, playbackRate: Float) -> Unit = { _, _, _, _, _ -> },
+        onListenResult: (scanId: String, fluxCsv: String, frameRate: Double, avgPlaybackRate: Float) -> Unit = { _, _, _, _ -> },
+        onListenFallback: (scanId: String, reason: String) -> Unit = { _, _ -> }
     ) {
         telemetryCallback = onTelemetry
         endedCallback = onEnded
+        listenProgressCallback = onListenProgress
+        listenResultCallback = onListenResult
+        listenFallbackCallback = onListenFallback
+    }
+
+    fun startLiveBpmListen(scanId: String, durationMs: Int = 15000) {
+        activeListenScanId = scanId
+        activeListenDurationMs = durationMs
+        if (loadedVideoId != null && !isPageLoading) {
+            wakeWebView()
+            webView.evaluateJavascript(
+                YouTubeSpeedScript.buildLiveListenStartScript(scanId, durationMs),
+                null
+            )
+        }
+    }
+
+    fun stopLiveBpmListen() {
+        val hadActive = activeListenScanId != null
+        activeListenScanId = null
+        if (hadActive && loadedVideoId != null) {
+            webView.evaluateJavascript(YouTubeSpeedScript.buildLiveListenStopScript(), null)
+        }
     }
 
     fun syncState(
@@ -502,6 +852,7 @@ class RetainedYouTubeWebViewController(context: Context) {
 
         if (videoChanged) {
             loadedVideoId = videoId
+            isPageLoading = true
             webView.loadUrl(url)
         } else if (paramsChanged) {
             webView.evaluateJavascript(
@@ -516,6 +867,8 @@ class RetainedYouTubeWebViewController(context: Context) {
                 null
             )
             if (!isPlaying) {
+                pendingReparentResumeRunnable?.let { webView.removeCallbacks(it) }
+                pendingReparentResumeRunnable = null
                 // Suspend Chromium WebView timers once paused to drop idle CPU/battery draw to ~0%
                 sleepWebViewSoon()
             }
@@ -614,6 +967,10 @@ class RetainedYouTubeWebViewController(context: Context) {
             }
             return
         }
+        val isReparent = hasEverAttached
+        if (isReparent && currentPlaying && loadedVideoId != null) {
+            webView.evaluateJavascript(YouTubeSpeedScript.buildReparentGuardScript(), null)
+        }
         currentParent?.removeView(webView)
         container.addView(
             webView,
@@ -622,22 +979,41 @@ class RetainedYouTubeWebViewController(context: Context) {
                 ViewGroup.LayoutParams.MATCH_PARENT
             )
         )
+        hasEverAttached = true
         if (currentPlaying) {
             wakeWebView()
             runCatching {
                 webView.onResume()
                 webView.resumeTimers()
             }
+            if (isReparent && loadedVideoId != null) {
+                // Chromium pauses HTML5 <video> inside onDetachedFromWindow() when moving between
+                // Queue mini-player and Player stage; resume immediately + verify after 180ms.
+                webView.evaluateJavascript(YouTubeSpeedScript.buildResumeAfterReparentScript(), null)
+                pendingReparentResumeRunnable?.let { webView.removeCallbacks(it) }
+                val resumeCheck = Runnable {
+                    if (currentPlaying && loadedVideoId != null) {
+                        webView.evaluateJavascript(YouTubeSpeedScript.buildResumeAfterReparentScript(), null)
+                    }
+                }
+                pendingReparentResumeRunnable = resumeCheck
+                webView.postDelayed(resumeCheck, 180L)
+            }
         }
     }
 
     fun detachIfOwnedBy(container: ViewGroup) {
         if (webView.parent === container) {
+            if (currentPlaying && loadedVideoId != null) {
+                webView.evaluateJavascript(YouTubeSpeedScript.buildReparentGuardScript(), null)
+            }
             container.removeView(webView)
         }
     }
 
     fun destroy() {
+        pendingReparentResumeRunnable?.let { webView.removeCallbacks(it) }
+        pendingReparentResumeRunnable = null
         (webView.parent as? ViewGroup)?.removeView(webView)
         webView.keepPlayingInBackground = false
         webView.loadUrl("about:blank")

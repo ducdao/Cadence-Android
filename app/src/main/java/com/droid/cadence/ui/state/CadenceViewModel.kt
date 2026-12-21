@@ -14,10 +14,14 @@ import com.droid.cadence.domain.model.RepeatMode
 import com.droid.cadence.domain.model.TempoCalculation
 import com.droid.cadence.domain.model.Track
 import com.droid.cadence.domain.model.TrackSource
+import com.droid.cadence.domain.tempo.AudioBpmAnalyzer
 import com.droid.cadence.domain.tempo.TapTempoCalculator
 import com.droid.cadence.domain.tempo.TempoEngine
+import com.droid.cadence.player.LiveAudioScanner
 import com.droid.cadence.player.LocalAudioEngine
 import com.droid.cadence.player.MetronomeController
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -26,7 +30,23 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.File
+import kotlin.math.roundToInt
+
+data class LiveBpmScanState(
+    val scanId: String,
+    val trackId: String,
+    val trackTitle: String,
+    val phaseLabel: String = "Starting playback to listen…",
+    val progress: Float = 0f,
+    val elapsedSeconds: Int = 0,
+    val targetSeconds: Int = CadenceSettings.DEFAULT_BPM_SCAN_DURATION_SECONDS,
+    val audioLevel: Float = 0f,
+    val needsAudioPermission: Boolean = false,
+    val batchIndex: Int? = null,
+    val batchTotal: Int? = null
+)
 
 data class CadenceUiState(
     val settings: CadenceSettings = CadenceSettings(),
@@ -43,6 +63,7 @@ data class CadenceUiState(
     val importSuccessVersion: Int = 0,
     val isResolvingBpms: Boolean = false,
     val scanningTrackId: String? = null,
+    val liveBpmScan: LiveBpmScanState? = null,
     val bpmResolvedCount: Int = 0,
     val bpmTotalCount: Int = 0,
     val isOffline: Boolean = false,
@@ -67,6 +88,13 @@ data class CadenceUiState(
             null -> false
         }
 
+    /**
+     * While actively listening to a YouTube track to measure its raw BPM, hold playback at 1.00x
+     * so beat transients are clean and unmodified before locking in the target cadence speed.
+     */
+    val effectivePlaybackRateOverride: Float?
+        get() = if (liveBpmScan != null) 1.0f else null
+
     fun tempoFor(track: Track): TempoCalculation =
         TempoEngine.calculate(track.originalBpm, track.durationSeconds, settings)
 
@@ -82,6 +110,8 @@ class CadenceViewModel(
     private val localAudioEngine: LocalAudioEngine,
     private val metronome: MetronomeController,
     private val enablePositionTicker: Boolean = true,
+    private val liveAudioScanner: LiveAudioScanner? = null,
+    private val computeDispatcher: CoroutineDispatcher = Dispatchers.Default,
     private val onForegroundServiceUpdate: (
         title: String,
         artist: String,
@@ -102,6 +132,12 @@ class CadenceViewModel(
     private var positionTickerJob: Job? = null
     private var settingsPersistJob: Job? = null
     private var bpmResolveJob: Job? = null
+    private var liveScanJob: Job? = null
+    private var liveScanTimeoutJob: Job? = null
+    private val batchListenQueue = ArrayDeque<String>()
+    private var batchListenTotal: Int = 0
+    private var batchListenCompleted: Int = 0
+    private var batchListenDetected: Int = 0
     private var isAppInForeground: Boolean = true
     private var lastAnchorTrackId: String? = null
 
@@ -175,7 +211,7 @@ class CadenceViewModel(
         val updated = current.copy(
             smartHarmonicMatch = enabled,
             minSpeed = if (enabled) 0.70f else 0.50f,
-            maxSpeed = if (enabled) 1.60f else 2.00f
+            maxSpeed = if (enabled) CadenceSettings.DEFAULT_MAX_SPEED else 2.00f
         )
         applySettingsUpdate(updated)
     }
@@ -264,6 +300,30 @@ class CadenceViewModel(
         val current = _uiState.value.settings
         applySettingsUpdate(current.copy(cadencePresets = CadenceSettings.DEFAULT_CADENCE_PRESETS))
         _uiState.update { it.copy(statusMessage = "Reset Queue BPM presets to defaults.") }
+    }
+
+    fun updateBpmScanDurationSeconds(seconds: Int) {
+        val clamped = seconds.coerceIn(
+            CadenceSettings.MIN_BPM_SCAN_DURATION_SECONDS,
+            CadenceSettings.MAX_BPM_SCAN_DURATION_SECONDS
+        )
+        val current = _uiState.value.settings
+        if (current.bpmScanDurationSeconds != clamped) {
+            applySettingsUpdate(current.copy(bpmScanDurationSeconds = clamped))
+        }
+        val activeScan = _uiState.value.liveBpmScan
+        if (activeScan != null && activeScan.targetSeconds != clamped) {
+            val activeTrack = findTrackById(activeScan.trackId)
+            if (activeTrack != null) {
+                // Restart the current track's live scan immediately with the new duration while preserving any batch queue
+                startLiveBpmScanForTrack(
+                    track = activeTrack,
+                    durationSecondsOverride = clamped,
+                    batchIndex = activeScan.batchIndex,
+                    batchTotal = activeScan.batchTotal
+                )
+            }
+        }
     }
 
     private fun applySettingsUpdate(newSettings: CadenceSettings) {
@@ -382,7 +442,39 @@ class CadenceViewModel(
         }
     }
 
-    fun scanTrackBpm(trackId: String) {
+    fun rescanAllPlaylistBpmsByListening(playlistId: String) {
+        val targetPlaylist = _uiState.value.playlists.firstOrNull { it.id == playlistId } ?: return
+        if (targetPlaylist.tracks.isEmpty()) {
+            _uiState.update { it.copy(statusMessage = "No songs in playlist to scan.") }
+            return
+        }
+        if (targetPlaylist.source == TrackSource.LOCAL_AUDIO) {
+            resolvePlaylistBpms(playlistId, forceRescan = true)
+            return
+        }
+
+        bpmResolveJob?.cancel()
+        liveScanJob?.cancel()
+        liveScanTimeoutJob?.cancel()
+        batchListenQueue.clear()
+
+        val tracks = targetPlaylist.tracks
+        batchListenTotal = tracks.size
+        batchListenCompleted = 0
+        batchListenDetected = 0
+        for (i in 1 until tracks.size) {
+            batchListenQueue.addLast(tracks[i].id)
+        }
+
+        startLiveBpmScanForTrack(
+            track = tracks.first(),
+            durationSecondsOverride = null,
+            batchIndex = 1,
+            batchTotal = tracks.size
+        )
+    }
+
+    fun scanTrackBpm(trackId: String, durationSecondsOverride: Int? = null) {
         val stateBefore = _uiState.value
         val track = stateBefore.playlists
             .asSequence()
@@ -390,16 +482,94 @@ class CadenceViewModel(
             .firstOrNull { it.id == trackId }
             ?: return
 
+        if (track.source == TrackSource.LOCAL_AUDIO) {
+            cancelLiveBpmScan(silent = true)
+            scanLocalTrackBpm(track)
+            return
+        }
+
+        // Single-track scan clears any pending batch queue
+        batchListenQueue.clear()
+        batchListenTotal = 0
+        batchListenCompleted = 0
+        batchListenDetected = 0
+
+        startLiveBpmScanForTrack(
+            track = track,
+            durationSecondsOverride = durationSecondsOverride,
+            batchIndex = null,
+            batchTotal = null
+        )
+    }
+
+    private fun startLiveBpmScanForTrack(
+        track: Track,
+        durationSecondsOverride: Int?,
+        batchIndex: Int?,
+        batchTotal: Int?
+    ) {
+        val stateBefore = _uiState.value
+        val listenSeconds = (durationSecondsOverride ?: stateBefore.settings.bpmScanDurationSeconds).coerceIn(
+            CadenceSettings.MIN_BPM_SCAN_DURATION_SECONDS,
+            CadenceSettings.MAX_BPM_SCAN_DURATION_SECONDS
+        )
+        liveScanJob?.cancel()
+        liveScanTimeoutJob?.cancel()
+        val scanId = "scan_${System.nanoTime()}"
+        val scanState = LiveBpmScanState(
+            scanId = scanId,
+            trackId = track.id,
+            trackTitle = track.title,
+            phaseLabel = "Waiting for song audio…",
+            progress = 0f,
+            elapsedSeconds = 0,
+            targetSeconds = listenSeconds,
+            audioLevel = 0f,
+            needsAudioPermission = false,
+            batchIndex = batchIndex,
+            batchTotal = batchTotal
+        )
+
+        val alreadyPlayingThisTrack = stateBefore.activeTrack?.id == track.id && stateBefore.isPlaying
+        val batchPrefix = if (batchIndex != null && batchTotal != null) "($batchIndex/$batchTotal) " else ""
+        _uiState.update { current ->
+            current.copy(
+                activePlaylistId = track.playlistId,
+                scanningTrackId = track.id,
+                liveBpmScan = scanState,
+                errorMessage = null,
+                statusMessage = "${batchPrefix}Listening to \"${track.title}\" for ${listenSeconds}s at 1.0× to detect BPM…"
+            )
+        }
+        if (!alreadyPlayingThisTrack) {
+            playTrack(track)
+        }
+
+        // Scale safety timeout with chosen listen duration so longer scans (up to 30s) never time out prematurely
+        liveScanTimeoutJob = viewModelScope.launch {
+            delay(listenSeconds * 1000L + 16_000L)
+            val activeScan = _uiState.value.liveBpmScan
+            if (activeScan != null && activeScan.scanId == scanId && !activeScan.needsAudioPermission) {
+                finishLiveScanWithFallback(
+                    scanId = scanId,
+                    track = track,
+                    reason = "Couldn't hear playback in time"
+                )
+            }
+        }
+    }
+
+    private fun scanLocalTrackBpm(track: Track) {
         viewModelScope.launch {
             _uiState.update {
                 it.copy(
-                    scanningTrackId = trackId,
+                    scanningTrackId = track.id,
                     errorMessage = null,
                     statusMessage = "Scanning BPM for \"${track.title}\"…"
                 )
             }
             try {
-                val updatedTrack = repository.resolveTrackBpm(trackId, forceRescan = true)
+                val updatedTrack = repository.resolveTrackBpm(track.id, forceRescan = true)
                 if (updatedTrack != null && updatedTrack.originalBpm != null) {
                     val refreshed = repository.loadPlaylists()
                     val latestSettings = _uiState.value.settings
@@ -407,21 +577,19 @@ class CadenceViewModel(
                     _uiState.update { current ->
                         current.copy(
                             playlists = refreshed,
-                            scanningTrackId = if (current.scanningTrackId == trackId) null else current.scanningTrackId,
+                            scanningTrackId = if (current.scanningTrackId == track.id) null else current.scanningTrackId,
                             statusMessage = "Detected ${updatedTrack.originalBpm.toInt()} BPM for \"${updatedTrack.title}\" (${TempoEngine.formatRate(calc.playbackRate)})."
                         )
                     }
                     val currentState = _uiState.value
-                    if (currentState.activeTrack?.id == trackId && currentState.isPlaying) {
-                        if (updatedTrack.source == TrackSource.LOCAL_AUDIO) {
-                            localAudioEngine.updateTempo(calc.playbackRate, currentState.settings.preservePitch)
-                        }
+                    if (currentState.activeTrack?.id == track.id && currentState.isPlaying) {
+                        localAudioEngine.updateTempo(calc.playbackRate, currentState.settings.preservePitch)
                         notifyService(updatedTrack, currentState.settings, calc.playbackRate, true)
                     }
                 } else {
                     _uiState.update { current ->
                         current.copy(
-                            scanningTrackId = if (current.scanningTrackId == trackId) null else current.scanningTrackId,
+                            scanningTrackId = if (current.scanningTrackId == track.id) null else current.scanningTrackId,
                             statusMessage = "Could not detect BPM for \"${track.title}\" — tap to set manually."
                         )
                     }
@@ -429,13 +597,316 @@ class CadenceViewModel(
             } catch (e: Exception) {
                 _uiState.update { current ->
                     current.copy(
-                        scanningTrackId = if (current.scanningTrackId == trackId) null else current.scanningTrackId,
+                        scanningTrackId = if (current.scanningTrackId == track.id) null else current.scanningTrackId,
                         errorMessage = e.message ?: "BPM scan failed for \"${track.title}\"."
                     )
                 }
             }
         }
     }
+
+    fun onWebAudioListenProgress(
+        scanId: String,
+        progress: Float,
+        elapsedMs: Int,
+        audioLevel: Float,
+        playbackRate: Float
+    ) {
+        val currentScan = _uiState.value.liveBpmScan ?: return
+        if (currentScan.scanId != scanId) return
+        _uiState.update { state ->
+            val scan = state.liveBpmScan
+            if (scan == null || scan.scanId != scanId) state else {
+                state.copy(
+                    liveBpmScan = scan.copy(
+                        phaseLabel = "Listening to song audio…",
+                        progress = progress.coerceIn(0f, 1f),
+                        elapsedSeconds = (elapsedMs / 1000).coerceIn(0, scan.targetSeconds),
+                        audioLevel = audioLevel.coerceIn(0f, 1f)
+                    )
+                )
+            }
+        }
+    }
+
+    fun onWebAudioListenResult(
+        scanId: String,
+        fluxCsv: String,
+        frameRate: Double,
+        avgPlaybackRate: Float
+    ) {
+        val activeScan = _uiState.value.liveBpmScan ?: return
+        if (activeScan.scanId != scanId) return
+        val track = findTrackById(activeScan.trackId) ?: run {
+            cancelLiveBpmScan(silent = true)
+            return
+        }
+        liveScanTimeoutJob?.cancel()
+        liveScanJob?.cancel()
+        liveScanJob = viewModelScope.launch {
+            _uiState.update { state ->
+                val scan = state.liveBpmScan
+                if (scan?.scanId != scanId) state else state.copy(
+                    liveBpmScan = scan.copy(phaseLabel = "Analyzing beat…", progress = 1f)
+                )
+            }
+            val estimated = withContext(computeDispatcher) {
+                val values = fluxCsv.split(',')
+                    .mapNotNull { it.trim().toDoubleOrNull() }
+                    .toDoubleArray()
+                val raw = AudioBpmAnalyzer.estimateBpmFromOnsetFlux(values, frameRate)
+                raw?.let { AudioBpmAnalyzer.normalizeMeasuredBpmForPlaybackRate(it, avgPlaybackRate) }
+            }
+            if (_uiState.value.liveBpmScan?.scanId != scanId) return@launch
+            if (estimated != null) {
+                commitLiveDetectedBpm(scanId, track, estimated)
+            } else {
+                triggerNativeLiveListenFallback(scanId, track)
+            }
+        }
+    }
+
+    fun onWebAudioListenFallback(scanId: String, reason: String) {
+        val activeScan = _uiState.value.liveBpmScan ?: return
+        if (activeScan.scanId != scanId) return
+        val track = findTrackById(activeScan.trackId) ?: run {
+            cancelLiveBpmScan(silent = true)
+            return
+        }
+        triggerNativeLiveListenFallback(scanId, track)
+    }
+
+    private fun triggerNativeLiveListenFallback(scanId: String, track: Track) {
+        val scanner = liveAudioScanner
+        if (scanner == null) {
+            liveScanJob?.cancel()
+            liveScanJob = viewModelScope.launch {
+                finishLiveScanWithFallback(scanId, track, "Live audio capture unavailable")
+            }
+            return
+        }
+        if (scanner.hasRecordAudioPermission()) {
+            startNativeLiveAudioCapture(scanId, track, scanner)
+        } else {
+            _uiState.update { state ->
+                val scan = state.liveBpmScan
+                if (scan?.scanId != scanId) state else {
+                    state.copy(
+                        liveBpmScan = scan.copy(
+                            phaseLabel = "Allow audio permission to listen…",
+                            needsAudioPermission = true
+                        )
+                    )
+                }
+            }
+        }
+    }
+
+    fun onRecordAudioPermissionResult(granted: Boolean) {
+        val activeScan = _uiState.value.liveBpmScan ?: return
+        val track = findTrackById(activeScan.trackId) ?: run {
+            cancelLiveBpmScan(silent = true)
+            return
+        }
+        _uiState.update { state ->
+            val scan = state.liveBpmScan
+            if (scan?.scanId != activeScan.scanId) state else {
+                state.copy(liveBpmScan = scan.copy(needsAudioPermission = false))
+            }
+        }
+        val scanner = liveAudioScanner
+        if (granted && scanner != null) {
+            startNativeLiveAudioCapture(activeScan.scanId, track, scanner)
+        } else {
+            liveScanJob?.cancel()
+            liveScanJob = viewModelScope.launch {
+                finishLiveScanWithFallback(
+                    scanId = activeScan.scanId,
+                    track = track,
+                    reason = "Audio permission denied"
+                )
+            }
+        }
+    }
+
+    private fun startNativeLiveAudioCapture(scanId: String, track: Track, scanner: LiveAudioScanner) {
+        liveScanTimeoutJob?.cancel()
+        liveScanJob?.cancel()
+        _uiState.update { state ->
+            val scan = state.liveBpmScan
+            if (scan?.scanId != scanId) state else {
+                state.copy(
+                    liveBpmScan = scan.copy(
+                        phaseLabel = "Listening to song audio…",
+                        progress = 0f,
+                        elapsedSeconds = 0,
+                        needsAudioPermission = false
+                    )
+                )
+            }
+        }
+        val targetDurationMs = (_uiState.value.liveBpmScan?.targetSeconds ?: _uiState.value.settings.bpmScanDurationSeconds) * 1000
+        liveScanJob = viewModelScope.launch {
+            val result = scanner.captureAndEstimateBpm(
+                targetDurationMs = targetDurationMs
+            ) { progress, elapsedMs, level, label ->
+                _uiState.update { state ->
+                    val scan = state.liveBpmScan
+                    if (scan?.scanId != scanId) state else {
+                        state.copy(
+                            liveBpmScan = scan.copy(
+                                phaseLabel = label,
+                                progress = progress.coerceIn(0f, 1f),
+                                elapsedSeconds = (elapsedMs / 1000).coerceIn(0, scan.targetSeconds),
+                                audioLevel = level.coerceIn(0f, 1f)
+                            )
+                        )
+                    }
+                }
+            }
+            if (_uiState.value.liveBpmScan?.scanId != scanId) return@launch
+            val rawBpm = result.detectedBpm
+            if (rawBpm != null) {
+                val activeRate = _uiState.value.appliedWebRate ?: 1.0f
+                val normalized = AudioBpmAnalyzer.normalizeMeasuredBpmForPlaybackRate(rawBpm, activeRate)
+                commitLiveDetectedBpm(scanId, track, normalized)
+            } else {
+                finishLiveScanWithFallback(
+                    scanId = scanId,
+                    track = track,
+                    reason = "Couldn't hear a steady beat"
+                )
+            }
+        }
+    }
+
+    private suspend fun commitLiveDetectedBpm(scanId: String, track: Track, detectedBpm: Double) {
+        if (_uiState.value.liveBpmScan?.scanId != scanId) return
+        liveScanTimeoutJob?.cancel()
+        repository.updateTrackBpm(track.id, detectedBpm, BpmSource.ON_DEVICE_DSP)
+        val refreshed = repository.loadPlaylists()
+        val latestSettings = _uiState.value.settings
+        val calc = TempoEngine.calculate(detectedBpm, track.durationSeconds, latestSettings)
+        _uiState.update { current ->
+            current.copy(playlists = refreshed)
+        }
+        val inBatch = batchListenTotal > 0
+        if (inBatch) {
+            batchListenCompleted++
+            batchListenDetected++
+            if (advanceBatchListenOrFinish()) return
+        }
+        _uiState.update { current ->
+            current.copy(
+                scanningTrackId = null,
+                liveBpmScan = null,
+                statusMessage = "Heard ${detectedBpm.roundToInt()} BPM for \"${track.title}\" — set to ${TempoEngine.formatRate(calc.playbackRate)}."
+            )
+        }
+        val updatedTrack = findTrackById(track.id) ?: track.copy(originalBpm = detectedBpm, bpmSource = BpmSource.ON_DEVICE_DSP)
+        if (_uiState.value.activeTrack?.id == track.id && _uiState.value.isPlaying) {
+            notifyService(updatedTrack, _uiState.value.settings, calc.playbackRate, true)
+        }
+    }
+
+    private suspend fun finishLiveScanWithFallback(scanId: String, track: Track, reason: String) {
+        if (_uiState.value.liveBpmScan?.scanId != scanId) return
+        liveScanTimeoutJob?.cancel()
+        val fallbackTrack = runCatching { repository.resolveTrackBpm(track.id, forceRescan = true) }.getOrNull()
+        if (_uiState.value.liveBpmScan?.scanId != scanId) return
+        val detectedFallback = fallbackTrack != null && fallbackTrack.originalBpm != null
+        if (detectedFallback) {
+            val refreshed = repository.loadPlaylists()
+            _uiState.update { current -> current.copy(playlists = refreshed) }
+        }
+        if (batchListenTotal > 0) {
+            batchListenCompleted++
+            if (detectedFallback) batchListenDetected++
+            if (advanceBatchListenOrFinish()) return
+        }
+        if (detectedFallback && fallbackTrack != null && fallbackTrack.originalBpm != null) {
+            val latestSettings = _uiState.value.settings
+            val calc = TempoEngine.calculate(fallbackTrack.originalBpm, fallbackTrack.durationSeconds, latestSettings)
+            _uiState.update { current ->
+                current.copy(
+                    scanningTrackId = null,
+                    liveBpmScan = null,
+                    statusMessage = "$reason — preview scan found ${fallbackTrack.originalBpm.roundToInt()} BPM (${TempoEngine.formatRate(calc.playbackRate)})."
+                )
+            }
+            if (_uiState.value.activeTrack?.id == track.id && _uiState.value.isPlaying) {
+                notifyService(fallbackTrack, _uiState.value.settings, calc.playbackRate, true)
+            }
+        } else {
+            _uiState.update { current ->
+                current.copy(
+                    scanningTrackId = null,
+                    liveBpmScan = null,
+                    statusMessage = "$reason for \"${track.title}\" — turn up volume or tap BPM to set manually."
+                )
+            }
+        }
+    }
+
+    private fun advanceBatchListenOrFinish(): Boolean {
+        while (batchListenQueue.isNotEmpty()) {
+            val nextId = batchListenQueue.removeFirst()
+            val nextTrack = findTrackById(nextId)
+            if (nextTrack != null) {
+                startLiveBpmScanForTrack(
+                    track = nextTrack,
+                    durationSecondsOverride = null,
+                    batchIndex = batchListenCompleted + 1,
+                    batchTotal = batchListenTotal
+                )
+                return true
+            }
+        }
+        val detected = batchListenDetected
+        val total = batchListenTotal
+        batchListenTotal = 0
+        batchListenCompleted = 0
+        batchListenDetected = 0
+        _uiState.update { current ->
+            current.copy(
+                scanningTrackId = null,
+                liveBpmScan = null,
+                statusMessage = "Finished listening scan: detected BPM for $detected of $total songs."
+            )
+        }
+        return true
+    }
+
+    fun cancelLiveBpmScan(silent: Boolean = false) {
+        val hadScan = _uiState.value.liveBpmScan != null
+        val wasBatch = batchListenTotal > 0
+        val completedBeforeCancel = batchListenCompleted
+        val totalBeforeCancel = batchListenTotal
+        liveScanJob?.cancel()
+        liveScanJob = null
+        liveScanTimeoutJob?.cancel()
+        liveScanTimeoutJob = null
+        batchListenQueue.clear()
+        batchListenTotal = 0
+        batchListenCompleted = 0
+        batchListenDetected = 0
+        if (hadScan) {
+            _uiState.update { current ->
+                current.copy(
+                    scanningTrackId = null,
+                    liveBpmScan = null,
+                    statusMessage = when {
+                        silent -> current.statusMessage
+                        wasBatch -> "Cancelled playlist BPM scan ($completedBeforeCancel of $totalBeforeCancel done)."
+                        else -> "Cancelled BPM listening."
+                    }
+                )
+            }
+        }
+    }
+
+    private fun findTrackById(trackId: String): Track? =
+        _uiState.value.playlists.asSequence().flatMap { it.tracks.asSequence() }.firstOrNull { it.id == trackId }
 
     fun importLocalAudioUris(uris: List<Uri>) {
         if (uris.isEmpty()) return
@@ -519,6 +990,7 @@ class CadenceViewModel(
     fun selectPlaylist(playlistId: String) {
         val pl = _uiState.value.playlists.firstOrNull { it.id == playlistId } ?: return
         bpmResolveJob?.cancel()
+        cancelLiveBpmScan(silent = true)
         stopPlaybackInternal()
         _uiState.update {
             it.copy(
@@ -534,6 +1006,9 @@ class CadenceViewModel(
     fun selectTrack(trackId: String, autoPlay: Boolean = false) {
         val pl = _uiState.value.activePlaylist ?: return
         val track = pl.tracks.firstOrNull { it.id == trackId } ?: return
+        if (_uiState.value.liveBpmScan?.trackId != trackId) {
+            cancelLiveBpmScan(silent = true)
+        }
         _uiState.update {
             it.copy(
                 activeTrackId = track.id,
@@ -604,6 +1079,7 @@ class CadenceViewModel(
     }
 
     fun pausePlayback() {
+        cancelLiveBpmScan(silent = true)
         localAudioEngine.pause()
         metronome.stop()
         positionTickerJob?.cancel()
@@ -749,6 +1225,7 @@ class CadenceViewModel(
     }
 
     private fun stopPlaybackInternal() {
+        cancelLiveBpmScan(silent = true)
         localAudioEngine.stop()
         metronome.stop()
         positionTickerJob?.cancel()
@@ -836,6 +1313,38 @@ class CadenceViewModel(
         persistReorder(playlist.id, list)
     }
 
+    /**
+     * Reorders tracks in memory during an active drag gesture for smooth 60–120fps feedback;
+     * call [commitTrackOrder] when the drag ends to persist once to SQLite.
+     */
+    fun moveTrackLive(trackId: String, targetIndex: Int) {
+        val playlist = _uiState.value.activePlaylist ?: return
+        val list = playlist.tracks.toMutableList()
+        val fromIdx = list.indexOfFirst { it.id == trackId }
+        if (fromIdx < 0) return
+        val clamped = targetIndex.coerceIn(0, list.lastIndex)
+        if (fromIdx == clamped) return
+        val moved = list.removeAt(fromIdx)
+        list.add(clamped, moved)
+        val updatedTracks = list.mapIndexed { idx, t -> t.copy(position = idx) }
+        _uiState.update { state ->
+            state.copy(
+                playlists = state.playlists.map { pl ->
+                    if (pl.id == playlist.id) pl.copy(tracks = updatedTracks) else pl
+                }
+            )
+        }
+    }
+
+    fun commitTrackOrder() {
+        val playlist = _uiState.value.activePlaylist ?: return
+        val orderedIds = playlist.tracks.map { it.id }
+        if (orderedIds.isEmpty()) return
+        viewModelScope.launch {
+            repository.reorderTracks(playlist.id, orderedIds)
+        }
+    }
+
     private fun persistReorder(playlistId: String, reordered: List<Track>) {
         val updatedTracks = reordered.mapIndexed { idx, t -> t.copy(position = idx) }
         _uiState.update { state ->
@@ -847,6 +1356,60 @@ class CadenceViewModel(
         }
         viewModelScope.launch {
             repository.reorderTracks(playlistId, updatedTracks.map { it.id })
+        }
+    }
+
+    fun movePlaylist(playlistId: String, delta: Int) {
+        val list = _uiState.value.playlists.toMutableList()
+        val fromIdx = list.indexOfFirst { it.id == playlistId }
+        if (fromIdx < 0) return
+        val toIdx = (fromIdx + delta).coerceIn(0, list.lastIndex)
+        if (fromIdx == toIdx) return
+        val moved = list.removeAt(fromIdx)
+        list.add(toIdx, moved)
+        persistPlaylistReorder(list)
+    }
+
+    fun movePlaylistToPosition(playlistId: String, targetIndex: Int) {
+        val list = _uiState.value.playlists.toMutableList()
+        val fromIdx = list.indexOfFirst { it.id == playlistId }
+        if (fromIdx < 0) return
+        val clamped = targetIndex.coerceIn(0, list.lastIndex)
+        if (fromIdx == clamped) return
+        val moved = list.removeAt(fromIdx)
+        list.add(clamped, moved)
+        persistPlaylistReorder(list)
+    }
+
+    /**
+     * Reorders playlists in memory during an active drag gesture without spamming SQLite writes
+     * on every frame; call [commitPlaylistOrder] when the drag completes.
+     */
+    fun movePlaylistLive(playlistId: String, targetIndex: Int) {
+        val list = _uiState.value.playlists.toMutableList()
+        val fromIdx = list.indexOfFirst { it.id == playlistId }
+        if (fromIdx < 0) return
+        val clamped = targetIndex.coerceIn(0, list.lastIndex)
+        if (fromIdx == clamped) return
+        val moved = list.removeAt(fromIdx)
+        list.add(clamped, moved)
+        val updated = list.mapIndexed { idx, pl -> pl.copy(sortOrder = idx) }
+        _uiState.update { it.copy(playlists = updated) }
+    }
+
+    fun commitPlaylistOrder() {
+        val orderedIds = _uiState.value.playlists.map { it.id }
+        if (orderedIds.isEmpty()) return
+        viewModelScope.launch {
+            repository.reorderPlaylists(orderedIds)
+        }
+    }
+
+    private fun persistPlaylistReorder(reordered: List<Playlist>) {
+        val updated = reordered.mapIndexed { idx, pl -> pl.copy(sortOrder = idx) }
+        _uiState.update { it.copy(playlists = updated) }
+        viewModelScope.launch {
+            repository.reorderPlaylists(updated.map { it.id })
         }
     }
 
@@ -958,6 +1521,7 @@ class CadenceViewModel(
         private val repository: CadenceRepository,
         private val localAudioEngine: LocalAudioEngine,
         private val metronome: MetronomeController,
+        private val liveAudioScanner: LiveAudioScanner? = null,
         private val onForegroundServiceUpdate: (
             title: String,
             artist: String,
@@ -976,9 +1540,14 @@ class CadenceViewModel(
                 repository = repository,
                 localAudioEngine = localAudioEngine,
                 metronome = metronome,
+                liveAudioScanner = liveAudioScanner,
                 onForegroundServiceUpdate = onForegroundServiceUpdate,
                 onForegroundServiceStop = onForegroundServiceStop
             ) as T
         }
+    }
+
+    companion object {
+        const val LIVE_LISTEN_SECONDS = CadenceSettings.DEFAULT_BPM_SCAN_DURATION_SECONDS
     }
 }

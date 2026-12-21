@@ -46,6 +46,12 @@ object YouTubePlaylistParser {
         "\\s*[-–—]\\s*(?:remaster(?:ed)?\\s*\\d*|official\\s*(?:audio|video|m/?v)|lyric\\s*video|track\\s*\\d+).*$",
         RegexOption.IGNORE_CASE
     )
+    private val bareNoiseRegex = Regex(
+        "\\b(?:official\\s*(?:music\\s*)?(?:video|audio|m/?v|lyric\\s*video|visualizer)|lyric\\s*video)\\b",
+        RegexOption.IGNORE_CASE
+    )
+    private val cjkQuotedTitleRegex = Regex("[「『【]([^」』】]+)[」』】]")
+    private val parenContentRegex = Regex("[\\(\\[]([^\\)\\]]+)[\\)\\]]")
     private val featRegex = Regex("\\s+(?:feat\\.?|ft\\.?)\\s+.*$", RegexOption.IGNORE_CASE)
     private val hashtagRegex = Regex("\\s*#[\\p{L}\\p{N}_]+")
 
@@ -100,10 +106,11 @@ object YouTubePlaylistParser {
         Normalizer.normalize(text, Normalizer.Form.NFC)
 
     fun cleanTrackTitleForBpmSearch(rawTitle: String): String {
-        var cleaned = normalizeUnicode(rawTitle).trim()
+        var cleaned = normalizeUnicode(rawTitle).replace('\u3000', ' ').trim()
         cleaned = pipeSuffixRegex.replace(cleaned, "")
         cleaned = noiseParensRegex.replace(cleaned, "")
         cleaned = trailingNoiseRegex.replace(cleaned, "")
+        cleaned = bareNoiseRegex.replace(cleaned, "")
         cleaned = featRegex.replace(cleaned, "")
         cleaned = hashtagRegex.replace(cleaned, "")
         return cleaned.replace(Regex("\\s+"), " ").trim()
@@ -126,6 +133,37 @@ object YouTubePlaylistParser {
         val cleanArtist = cleanArtistName(rawArtist)
         val noParensTitle = cleanTitle.replace(Regex("\\s*[\\(\\[][^\\)\\]]*[\\)\\]]"), "").trim()
         val queries = LinkedHashSet<String>()
+
+        // Handle Japanese/CJK quoted titles (e.g. "YOASOBI「怪物」... (YOASOBI - Monster)")
+        val cjkQuoted = cjkQuotedTitleRegex.find(noParensTitle)?.groupValues?.getOrNull(1)?.trim()
+        if (!cjkQuoted.isNullOrBlank()) {
+            if (cleanArtist.isNotBlank() && !cleanArtist.equals("Unknown Artist", ignoreCase = true)) {
+                queries.add("$cleanArtist $cjkQuoted")
+            }
+            queries.add(cjkQuoted)
+        }
+
+        // Extract bilingual/alternate title inside parentheses (e.g. "(YOASOBI - Monster)")
+        for (match in parenContentRegex.findAll(cleanTitle)) {
+            val inside = match.groupValues.getOrNull(1)?.trim().orEmpty()
+            if (inside.length < 2) continue
+            val innerDash = inside.split(Regex("\\s+[-–—]\\s+"), limit = 2)
+            if (innerDash.size == 2) {
+                val left = innerDash[0].trim()
+                val right = innerDash[1].trim()
+                if (left.isNotBlank() && right.isNotBlank()) {
+                    queries.add("$left $right")
+                }
+            } else if (cleanArtist.isNotBlank() && !cleanArtist.equals("Unknown Artist", ignoreCase = true)) {
+                if (!inside.lowercase().contains(cleanArtist.lowercase())) {
+                    queries.add("$cleanArtist $inside")
+                } else {
+                    queries.add(inside)
+                }
+            } else {
+                queries.add(inside)
+            }
+        }
 
         // If title contains "A - B", one side is typically artist and the other is song
         val dashParts = noParensTitle.split(Regex("\\s+[-–—]\\s+"), limit = 2)
@@ -252,21 +290,30 @@ object YouTubePlaylistParser {
         "remix", "sped up", "speed up", "slowed", "nightcore", "karaoke",
         "instrumental", "8d", "lofi", "lo-fi", "mashup", "cover", "piano version", "acoustic"
     )
+    private val tempoAlteringVariantKeywords = listOf(
+        "remix", "sped up", "speed up", "slowed", "nightcore", "vinahouse"
+    )
 
     private fun foldForMatch(text: String): String {
-        val decomposed = Normalizer.normalize(text, Normalizer.Form.NFD)
-        return decomposed
+        val decomposed = Normalizer.normalize(text, Normalizer.Form.NFKC)
+        val stripped = Normalizer.normalize(decomposed, Normalizer.Form.NFD)
             .replace(Regex("\\p{InCombiningDiacriticalMarks}+"), "")
+        return Normalizer.normalize(stripped, Normalizer.Form.NFC)
             .replace("đ", "d")
             .replace("Đ", "d")
             .lowercase()
-            .replace(Regex("[^a-z0-9\\s]"), " ")
+            .replace(Regex("[^\\p{L}\\p{N}\\s]"), " ")
             .replace(Regex("\\s+"), " ")
             .trim()
     }
 
     private fun tokenSet(text: String): Set<String> =
-        foldForMatch(text).split(' ').filter { it.length >= 2 }.toSet()
+        foldForMatch(text)
+            .split(' ')
+            .filter { tok ->
+                tok.length >= 2 || tok.any { ch -> Character.UnicodeScript.of(ch.code) != Character.UnicodeScript.LATIN }
+            }
+            .toSet()
 
     fun selectBestDeezerTrackId(
         searchJson: String,
@@ -304,8 +351,10 @@ object YouTubePlaylistParser {
                 val artistOverlap = if (targetArtistTokens.isEmpty()) 0.0 else {
                     targetArtistTokens.count { it in candTokens }.toDouble() / targetArtistTokens.size.toDouble()
                 }
-                // Reject completely unrelated matches
-                if (titleOverlap < 0.34 && !cleanTargetTitle.contains(candTitleFold) && !candTitleFold.contains(cleanTargetTitle)) {
+                val nonEmptySubstringMatch = candTitleFold.isNotEmpty() && cleanTargetTitle.isNotEmpty() &&
+                    (cleanTargetTitle.contains(candTitleFold) || candTitleFold.contains(cleanTargetTitle))
+                // Reject completely unrelated matches (never treat empty strings as matching)
+                if (titleOverlap < 0.34 && !nonEmptySubstringMatch) {
                     continue
                 }
 
@@ -313,6 +362,12 @@ object YouTubePlaylistParser {
                 for (kw in undesiredVariantKeywords) {
                     if (candTitleFold.contains(kw) && !targetFull.contains(kw)) {
                         penalty += 2.5
+                    }
+                }
+                // Conversely, if target is a remix/sped-up/nightcore version, penalize non-variant ballads
+                for (kw in tempoAlteringVariantKeywords) {
+                    if (targetFull.contains(kw) && !candTitleFold.contains(kw)) {
+                        penalty += 2.0
                     }
                 }
                 val rankBonus = (data.length() - i) * 0.04
@@ -363,6 +418,7 @@ object YouTubePlaylistParser {
                 return null
             }
 
+            val cleanTargetTitle = foldForMatch(cleanTrackTitleForBpmSearch(targetTitle))
             val targetTitleTokens = tokenSet(cleanTrackTitleForBpmSearch(targetTitle))
             val targetArtistTokens = tokenSet(cleanArtistName(targetArtist))
             val targetFull = foldForMatch("$targetTitle $targetArtist")
@@ -385,13 +441,20 @@ object YouTubePlaylistParser {
                 val artistOverlap = if (targetArtistTokens.isEmpty()) 0.0 else {
                     targetArtistTokens.count { it in candTokens }.toDouble() / targetArtistTokens.size.toDouble()
                 }
-                // Strictly require real title overlap so unrelated songs are never analyzed
-                if (titleOverlap < 0.45) continue
+                val nonEmptySubstringMatch = candTitleFold.isNotEmpty() && cleanTargetTitle.isNotEmpty() &&
+                    (cleanTargetTitle.contains(candTitleFold) || candTitleFold.contains(cleanTargetTitle))
+                // Strictly require real title overlap (or bilingual substring match with matching artist)
+                if (titleOverlap < 0.45 && !(nonEmptySubstringMatch && artistOverlap >= 0.5)) continue
 
                 var penalty = 0.0
                 for (kw in undesiredVariantKeywords) {
                     if (candTitleFold.contains(kw) && !targetFull.contains(kw)) {
                         penalty += 2.5
+                    }
+                }
+                for (kw in tempoAlteringVariantKeywords) {
+                    if (targetFull.contains(kw) && !candTitleFold.contains(kw)) {
+                        penalty += 2.0
                     }
                 }
                 val score = titleOverlap * 3.0 + artistOverlap * 1.5 - penalty

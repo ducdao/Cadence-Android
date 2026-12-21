@@ -39,6 +39,7 @@ import com.droid.cadence.data.youtube.HttpsUrlConnectionClient
 import com.droid.cadence.data.youtube.RemoteBpmLookupService
 import com.droid.cadence.data.youtube.YouTubePlaylistImporter
 import com.droid.cadence.domain.model.Track
+import com.droid.cadence.player.AndroidLiveAudioBpmScanner
 import com.droid.cadence.player.AndroidLocalAudioEngine
 import com.droid.cadence.player.AndroidMetronomeController
 import com.droid.cadence.player.CadencePlaybackService
@@ -68,6 +69,7 @@ class MainActivity : ComponentActivity() {
             repository = repository,
             localAudioEngine = AndroidLocalAudioEngine(applicationContext),
             metronome = AndroidMetronomeController(),
+            liveAudioScanner = AndroidLiveAudioBpmScanner(applicationContext),
             onForegroundServiceUpdate = { title, artist, targetBpm, speed, playing, posMs, durMs, manageFocus ->
                 CadencePlaybackService.updateNotification(
                     context = applicationContext,
