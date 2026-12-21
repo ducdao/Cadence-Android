@@ -149,6 +149,10 @@ class CadenceDatabaseTest {
         db.updatePlaylistOrder(listOf("pl_a", "pl_c", "pl_b"))
         assertEquals(listOf("pl_a", "pl_c", "pl_b"), db.loadPlaylists().map { it.id })
 
+        // Rename playlist and verify persistence
+        db.renamePlaylist("pl_b", "  Race Day 175  ")
+        assertEquals("Race Day 175", db.loadPlaylists().first { it.id == "pl_b" }.name)
+
         // Verify JSON export/import preserves custom playlist order
         val snapshot = db.exportSnapshotJson()
         val db2 = CadenceDatabaseHelper(context, "test_order_restore_${System.nanoTime()}.db")

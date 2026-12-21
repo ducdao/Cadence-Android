@@ -52,6 +52,7 @@ interface CadenceRepository {
     suspend fun updateTrackBpm(trackId: String, bpm: Double, source: BpmSource)
     suspend fun reorderTracks(playlistId: String, orderedTrackIds: List<String>)
     suspend fun reorderPlaylists(orderedPlaylistIds: List<String>)
+    suspend fun renamePlaylist(playlistId: String, newName: String)
     suspend fun deleteTrack(trackId: String)
     suspend fun deletePlaylist(playlistId: String)
     suspend fun exportSnapshotJson(): String
@@ -374,6 +375,11 @@ class DefaultCadenceRepository(
     override suspend fun reorderPlaylists(orderedPlaylistIds: List<String>) =
         withContext(Dispatchers.IO) {
             db.updatePlaylistOrder(orderedPlaylistIds)
+        }
+
+    override suspend fun renamePlaylist(playlistId: String, newName: String) =
+        withContext(Dispatchers.IO) {
+            db.renamePlaylist(playlistId, newName)
         }
 
     override suspend fun deleteTrack(trackId: String) = withContext(Dispatchers.IO) {

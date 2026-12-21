@@ -647,6 +647,27 @@ class CadenceViewModelTest {
         assertTrue("Track 2 expected ~170 BPM, got ${updatedTracks[1].originalBpm}", updatedTracks[1].originalBpm!! in 168.5..171.5)
         assertTrue("Track 3 expected ~128 BPM, got ${updatedTracks[2].originalBpm}", updatedTracks[2].originalBpm!! in 126.5..129.5)
     }
+
+    @Test
+    fun renamePlaylist_updatesPlaylistNameAndRejectsBlankNames() = runTest {
+        val vm = CadenceViewModel(fakeRepo, fakeAudio, fakeMetronome, enablePositionTicker = false)
+        advanceUntilIdle()
+
+        vm.importYouTubePlaylist("PL1234567890")
+        advanceUntilIdle()
+        val plId = vm.uiState.value.activePlaylist!!.id
+
+        vm.renamePlaylist(plId, "  Half Marathon Tempo  ")
+        advanceUntilIdle()
+        assertEquals("Half Marathon Tempo", vm.uiState.value.activePlaylist!!.name)
+        assertEquals("Half Marathon Tempo", fakeRepo.playlists.first { it.id == plId }.name)
+
+        // Blank name is rejected cleanly without overwriting
+        vm.renamePlaylist(plId, "   ")
+        advanceUntilIdle()
+        assertEquals("Half Marathon Tempo", vm.uiState.value.activePlaylist!!.name)
+        assertNotNull(vm.uiState.value.errorMessage)
+    }
 }
 
 class FakeLiveAudioScanner(
@@ -802,6 +823,10 @@ class FakeCadenceRepository : CadenceRepository {
         val reordered = orderedPlaylistIds.mapIndexedNotNull { i, id -> map[id]?.copy(sortOrder = i) }
         playlists.clear()
         playlists.addAll(reordered)
+    }
+
+    override suspend fun renamePlaylist(playlistId: String, newName: String) {
+        playlists.replaceAll { pl -> if (pl.id == playlistId) pl.copy(name = newName) else pl }
     }
 
     override suspend fun deleteTrack(trackId: String) {

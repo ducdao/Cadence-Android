@@ -7,11 +7,11 @@ import android.content.ContextWrapper
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.animation.core.Spring
-import androidx.compose.animation.core.VisibilityThreshold
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.spring
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
@@ -21,6 +21,8 @@ import androidx.compose.foundation.focusable
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.gestures.scrollBy
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -100,6 +102,7 @@ import androidx.compose.ui.draganddrop.DragAndDropEvent
 import androidx.compose.ui.draganddrop.DragAndDropTarget
 import androidx.compose.ui.draganddrop.toAndroidDragEvent
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
@@ -124,13 +127,13 @@ import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
 import androidx.window.layout.FoldingFeature
 import androidx.window.layout.WindowLayoutInfo
 import com.droid.cadence.domain.model.BpmSource
 import com.droid.cadence.domain.model.CadenceSettings
+import com.droid.cadence.domain.model.Playlist
 import com.droid.cadence.domain.model.RepeatMode
 import com.droid.cadence.domain.model.Track
 import com.droid.cadence.domain.model.TrackSource
@@ -146,6 +149,8 @@ import com.droid.cadence.ui.components.DraggableVerticalScrollbar
 import com.droid.cadence.ui.icons.CadenceIcons
 import com.droid.cadence.ui.state.CadenceUiState
 import com.droid.cadence.ui.state.CadenceViewModel
+import com.droid.cadence.ui.theme.CadenceMotion
+import com.droid.cadence.ui.theme.expressiveEnter
 import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
 
@@ -190,6 +195,8 @@ fun CadenceApp(
     var appendToCurrentDraft by rememberSaveable { mutableStateOf(false) }
     var editingTrackId by rememberSaveable { mutableStateOf<String?>(null) }
     var bpmDraft by rememberSaveable { mutableStateOf("") }
+    var renamingPlaylistId by rememberSaveable { mutableStateOf<String?>(null) }
+    var renamePlaylistDraft by rememberSaveable { mutableStateOf("") }
     var shortcutsDialogOpen by rememberSaveable { mutableStateOf(false) }
     var audioDeviceDialogOpen by rememberSaveable { mutableStateOf(false) }
     var paceSheetDialogOpen by rememberSaveable { mutableStateOf(false) }
@@ -311,6 +318,8 @@ fun CadenceApp(
                     .testTag("exit_fullscreen_button")
                     .pointerHoverIcon(PointerIcon.Hand)
             ) {
+                Icon(CadenceIcons.FullscreenExit, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(6.dp))
                 Text("Exit Fullscreen", maxLines = 1, softWrap = false)
             }
         }
@@ -507,6 +516,11 @@ fun CadenceApp(
                 viewModel.resetTapTempo()
             }
 
+            val openRenamePlaylist: (Playlist) -> Unit = { playlist ->
+                renamingPlaylistId = playlist.id
+                renamePlaylistDraft = playlist.name
+            }
+
             if (isCompact) {
                 // COMPACT PHONE LAYOUT (< 600.dp): Bottom NavigationBar + visible Mini-Player + 1 pane
                 Scaffold(
@@ -525,7 +539,9 @@ fun CadenceApp(
                                     onOpenPlayer = { activeDestName = CadenceDestination.PLAYER.name },
                                     onTogglePlayPause = viewModel::togglePlayPause,
                                     onPlayNext = viewModel::playNextTrack,
-                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                                    modifier = Modifier
+                                        .padding(horizontal = 10.dp, vertical = 4.dp)
+                                        .expressiveEnter(key = "compact_mini", offsetY = 14.dp)
                                 )
                             }
                             val bottomBarInsets = WindowInsets.navigationBars
@@ -561,10 +577,19 @@ fun CadenceApp(
                             .padding(horizontal = 12.dp, vertical = 8.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        if (state.isOffline) {
+                        AnimatedVisibility(
+                            visible = state.isOffline,
+                            enter = CadenceMotion.bannerEnter,
+                            exit = CadenceMotion.bannerExit
+                        ) {
                             OfflineStatusBanner()
                         }
-                        Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxWidth()
+                                .expressiveEnter(key = activeDest)
+                        ) {
                             when (activeDest) {
                                 CadenceDestination.QUEUE -> CadenceTrackQueuePane(
                                     state = state,
@@ -585,6 +610,7 @@ fun CadenceApp(
                                     onDeleteTrack = viewModel::deleteTrack,
                                     onDeleteSelectedTracks = viewModel::deleteSelectedTracks,
                                     onDeletePlaylist = viewModel::deletePlaylist,
+                                    onRenamePlaylist = openRenamePlaylist,
                                     onClearSelection = viewModel::clearSelection,
                                     onScanTrackBpm = { track -> viewModel.scanTrackBpm(track.id) },
                                     onCancelLiveBpmScan = { viewModel.cancelLiveBpmScan() },
@@ -628,6 +654,7 @@ fun CadenceApp(
                                         activeDestName = CadenceDestination.QUEUE.name
                                     },
                                     onDeletePlaylist = viewModel::deletePlaylist,
+                                    onRenamePlaylist = openRenamePlaylist,
                                     onMovePlaylist = viewModel::movePlaylist,
                                     onLiveReorderPlaylist = viewModel::movePlaylistLive,
                                     onCommitPlaylistOrder = viewModel::commitPlaylistOrder,
@@ -731,7 +758,11 @@ fun CadenceApp(
                                 .fillMaxHeight(),
                             verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            if (state.isOffline) {
+                            AnimatedVisibility(
+                                visible = state.isOffline,
+                                enter = CadenceMotion.bannerEnter,
+                                exit = CadenceMotion.bannerExit
+                            ) {
                                 OfflineStatusBanner()
                             }
 
@@ -791,6 +822,7 @@ fun CadenceApp(
                                         onDeleteTrack = viewModel::deleteTrack,
                                         onDeleteSelectedTracks = viewModel::deleteSelectedTracks,
                                         onDeletePlaylist = viewModel::deletePlaylist,
+                                    onRenamePlaylist = openRenamePlaylist,
                                         onClearSelection = viewModel::clearSelection,
                                         onScanTrackBpm = { track -> viewModel.scanTrackBpm(track.id) },
                                     onCancelLiveBpmScan = { viewModel.cancelLiveBpmScan() },
@@ -813,6 +845,7 @@ fun CadenceApp(
                                         state = state,
                                         onSelectPlaylist = viewModel::selectPlaylist,
                                         onDeletePlaylist = viewModel::deletePlaylist,
+                                    onRenamePlaylist = openRenamePlaylist,
                                         onMovePlaylist = viewModel::movePlaylist,
                                         onLiveReorderPlaylist = viewModel::movePlaylistLive,
                                         onCommitPlaylistOrder = viewModel::commitPlaylistOrder,
@@ -842,6 +875,7 @@ fun CadenceApp(
                                         onDeleteTrack = viewModel::deleteTrack,
                                         onDeleteSelectedTracks = viewModel::deleteSelectedTracks,
                                         onDeletePlaylist = viewModel::deletePlaylist,
+                                    onRenamePlaylist = openRenamePlaylist,
                                         onClearSelection = viewModel::clearSelection,
                                         onScanTrackBpm = { track -> viewModel.scanTrackBpm(track.id) },
                                     onCancelLiveBpmScan = { viewModel.cancelLiveBpmScan() },
@@ -935,6 +969,7 @@ fun CadenceApp(
                                                         activeDestName = CadenceDestination.QUEUE.name
                                                     },
                                                     onDeletePlaylist = viewModel::deletePlaylist,
+                                    onRenamePlaylist = openRenamePlaylist,
                                                     onMovePlaylist = viewModel::movePlaylist,
                                                     onLiveReorderPlaylist = viewModel::movePlaylistLive,
                                                     onCommitPlaylistOrder = viewModel::commitPlaylistOrder,
@@ -963,6 +998,7 @@ fun CadenceApp(
                                                     onDeleteTrack = viewModel::deleteTrack,
                                                     onDeleteSelectedTracks = viewModel::deleteSelectedTracks,
                                                     onDeletePlaylist = viewModel::deletePlaylist,
+                                    onRenamePlaylist = openRenamePlaylist,
                                                     onClearSelection = viewModel::clearSelection,
                                                     onScanTrackBpm = { track -> viewModel.scanTrackBpm(track.id) },
                                     onCancelLiveBpmScan = { viewModel.cancelLiveBpmScan() },
@@ -1140,6 +1176,24 @@ fun CadenceApp(
                 onDismiss = { paceSheetDialogOpen = false }
             )
         }
+
+        val playlistBeingRenamed = state.playlists.firstOrNull { it.id == renamingPlaylistId }
+        if (playlistBeingRenamed != null) {
+            RenamePlaylistDialog(
+                nameDraft = renamePlaylistDraft,
+                onNameDraftChange = { renamePlaylistDraft = it },
+                onDismiss = {
+                    renamingPlaylistId = null
+                    isTextInputFocused = false
+                },
+                onSave = { newName ->
+                    viewModel.renamePlaylist(playlistBeingRenamed.id, newName)
+                    renamingPlaylistId = null
+                    isTextInputFocused = false
+                },
+                onTextFocusChanged = { isTextInputFocused = it }
+            )
+        }
     }
 }
 
@@ -1152,14 +1206,25 @@ private fun OfflineStatusBanner() {
             .fillMaxWidth()
             .testTag("offline_status_badge")
     ) {
-        Text(
-            text = "Offline mode — Local audio & cached BPMs ready; YouTube Music streaming needs connectivity.",
-            style = MaterialTheme.typography.labelMedium,
-            color = MaterialTheme.colorScheme.onTertiaryContainer,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
-        )
+        Row(
+            modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Icon(
+                imageVector = CadenceIcons.CloudOff,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onTertiaryContainer,
+                modifier = Modifier.size(18.dp)
+            )
+            Text(
+                text = "Offline mode — Local audio & cached BPMs ready; YouTube Music streaming needs connectivity.",
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onTertiaryContainer,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
     }
 }
 
@@ -1169,6 +1234,7 @@ private fun CadenceLibraryPane(
     state: CadenceUiState,
     onSelectPlaylist: (String) -> Unit,
     onDeletePlaylist: (String) -> Unit,
+    onRenamePlaylist: (Playlist) -> Unit = {},
     onMovePlaylist: (playlistId: String, delta: Int) -> Unit,
     onLiveReorderPlaylist: (playlistId: String, targetIndex: Int) -> Unit,
     onCommitPlaylistOrder: () -> Unit,
@@ -1240,13 +1306,25 @@ private fun CadenceLibraryPane(
                 .padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            Text(
-                text = "Playlists",
-                style = MaterialTheme.typography.titleLarge,
+            Row(
                 modifier = Modifier.fillMaxWidth(),
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Icon(
+                    imageVector = CadenceIcons.LibraryMusic,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(22.dp)
+                )
+                Text(
+                    text = "Playlists",
+                    style = MaterialTheme.typography.titleLarge,
+                    modifier = Modifier.weight(1f),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
 
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -1261,6 +1339,8 @@ private fun CadenceLibraryPane(
                         .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
                         .pointerHoverIcon(PointerIcon.Hand)
                 ) {
+                    Icon(CadenceIcons.AudioFile, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
                     Text("Local", maxLines = 1, softWrap = false)
                 }
                 OutlinedButton(
@@ -1272,13 +1352,33 @@ private fun CadenceLibraryPane(
                         .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
                         .pointerHoverIcon(PointerIcon.Hand)
                 ) {
+                    Icon(CadenceIcons.Tune, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
                     Text("Calibrate", maxLines = 1, softWrap = false)
                 }
             }
 
             Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
                 if (state.playlists.isEmpty()) {
-                    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    Column(
+                        modifier = Modifier.fillMaxSize(),
+                        verticalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterVertically),
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        Surface(
+                            shape = CircleShape,
+                            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                            modifier = Modifier.size(56.dp)
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    imageVector = CadenceIcons.LibraryMusic,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(28.dp)
+                                )
+                            }
+                        }
                         Text(
                             text = "No playlists imported yet.",
                             style = MaterialTheme.typography.bodyMedium,
@@ -1299,26 +1399,46 @@ private fun CadenceLibraryPane(
                             var menuExpanded by remember { mutableStateOf(false) }
 
                             val dragScale by animateFloatAsState(
-                                targetValue = if (isDragging) 1.03f else 1.0f,
-                                animationSpec = spring(
-                                    dampingRatio = Spring.DampingRatioMediumBouncy,
-                                    stiffness = Spring.StiffnessMedium
-                                ),
+                                targetValue = if (isDragging) 1.025f else 1.0f,
+                                animationSpec = CadenceMotion.fastSpatial(),
                                 label = "playlistDragScale"
                             )
                             val dragElevation by animateDpAsState(
                                 targetValue = if (isDragging) 10.dp else 0.dp,
-                                animationSpec = spring(stiffness = Spring.StiffnessMedium),
+                                animationSpec = CadenceMotion.quickSpatial(),
                                 label = "playlistDragElevation"
                             )
-
-                            Surface(
-                                shape = RoundedCornerShape(16.dp),
-                                color = when {
+                            val rowColor by animateColorAsState(
+                                targetValue = when {
                                     isDragging -> MaterialTheme.colorScheme.primaryContainer
                                     isActive -> MaterialTheme.colorScheme.secondaryContainer
                                     else -> MaterialTheme.colorScheme.surfaceContainerHigh
                                 },
+                                animationSpec = CadenceMotion.colorSpec,
+                                label = "playlistRowColor"
+                            )
+                            val badgeColor by animateColorAsState(
+                                targetValue = if (isActive) {
+                                    MaterialTheme.colorScheme.primary
+                                } else {
+                                    MaterialTheme.colorScheme.surfaceContainerHighest
+                                },
+                                animationSpec = CadenceMotion.colorSpec,
+                                label = "playlistBadgeColor"
+                            )
+                            val badgeIconColor by animateColorAsState(
+                                targetValue = if (isActive) {
+                                    MaterialTheme.colorScheme.onPrimary
+                                } else {
+                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                },
+                                animationSpec = CadenceMotion.colorSpec,
+                                label = "playlistBadgeIconColor"
+                            )
+
+                            Surface(
+                                shape = RoundedCornerShape(16.dp),
+                                color = rowColor,
                                 tonalElevation = if (isDragging) 6.dp else 0.dp,
                                 shadowElevation = dragElevation,
                                 border = if (isDragging) {
@@ -1330,15 +1450,7 @@ private fun CadenceLibraryPane(
                                     .fillMaxWidth()
                                     .zIndex(if (isDragging) 1f else 0f)
                                     .animateItem(
-                                        placementSpec = if (isDragging) {
-                                            null
-                                        } else {
-                                            spring(
-                                                dampingRatio = Spring.DampingRatioLowBouncy,
-                                                stiffness = Spring.StiffnessMediumLow,
-                                                visibilityThreshold = IntOffset.VisibilityThreshold
-                                            )
-                                        }
+                                        placementSpec = if (isDragging) null else CadenceMotion.itemPlacementSpec
                                     )
                                     .graphicsLayer {
                                         translationY = if (isDragging) draggingOffsetY else 0f
@@ -1404,6 +1516,25 @@ private fun CadenceLibraryPane(
                                         )
                                     }
 
+                                    Surface(
+                                        shape = RoundedCornerShape(12.dp),
+                                        color = badgeColor,
+                                        modifier = Modifier.size(36.dp)
+                                    ) {
+                                        Box(contentAlignment = Alignment.Center) {
+                                            Icon(
+                                                imageVector = if (pl.source == TrackSource.YOUTUBE_MUSIC) {
+                                                    CadenceIcons.PlaylistPlay
+                                                } else {
+                                                    CadenceIcons.AudioFile
+                                                },
+                                                contentDescription = null,
+                                                tint = badgeIconColor,
+                                                modifier = Modifier.size(20.dp)
+                                            )
+                                        }
+                                    }
+
                                     Column(
                                         modifier = Modifier
                                             .weight(1f)
@@ -1445,6 +1576,9 @@ private fun CadenceLibraryPane(
                                             onDismissRequest = { menuExpanded = false }
                                         ) {
                                             DropdownMenuItem(
+                                                leadingIcon = {
+                                                    Icon(CadenceIcons.ArrowUp, contentDescription = null, modifier = Modifier.size(20.dp))
+                                                },
                                                 text = { Text("Move Up") },
                                                 enabled = canMoveUp,
                                                 onClick = {
@@ -1454,6 +1588,9 @@ private fun CadenceLibraryPane(
                                                 modifier = Modifier.testTag("playlist_move_up_${pl.id}")
                                             )
                                             DropdownMenuItem(
+                                                leadingIcon = {
+                                                    Icon(CadenceIcons.ArrowDown, contentDescription = null, modifier = Modifier.size(20.dp))
+                                                },
                                                 text = { Text("Move Down") },
                                                 enabled = canMoveDown,
                                                 onClick = {
@@ -1462,8 +1599,27 @@ private fun CadenceLibraryPane(
                                                 },
                                                 modifier = Modifier.testTag("playlist_move_down_${pl.id}")
                                             )
+                                            DropdownMenuItem(
+                                                leadingIcon = {
+                                                    Icon(CadenceIcons.Edit, contentDescription = null, modifier = Modifier.size(20.dp))
+                                                },
+                                                text = { Text("Rename Playlist") },
+                                                onClick = {
+                                                    menuExpanded = false
+                                                    onRenamePlaylist(pl)
+                                                },
+                                                modifier = Modifier.testTag("playlist_rename_${pl.id}")
+                                            )
                                             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                                             DropdownMenuItem(
+                                                leadingIcon = {
+                                                    Icon(
+                                                        imageVector = CadenceIcons.Delete,
+                                                        contentDescription = null,
+                                                        tint = MaterialTheme.colorScheme.error,
+                                                        modifier = Modifier.size(20.dp)
+                                                    )
+                                                },
                                                 text = {
                                                     Text(
                                                         text = "Delete Playlist",
@@ -1520,6 +1676,8 @@ private fun CadenceLibraryPane(
                         .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
                         .pointerHoverIcon(PointerIcon.Hand)
                 ) {
+                    Icon(CadenceIcons.Upload, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
                     Text("Export", maxLines = 1, softWrap = false)
                 }
                 OutlinedButton(
@@ -1531,6 +1689,8 @@ private fun CadenceLibraryPane(
                         .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
                         .pointerHoverIcon(PointerIcon.Hand)
                 ) {
+                    Icon(CadenceIcons.Download, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
                     Text("Restore", maxLines = 1, softWrap = false)
                 }
             }
@@ -1584,7 +1744,18 @@ private fun CadenceSettingsPane(
                 .padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
-            Text(text = "Cadence Settings", style = MaterialTheme.typography.titleLarge)
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Icon(
+                    imageVector = CadenceIcons.Settings,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(22.dp)
+                )
+                Text(text = "Cadence Settings", style = MaterialTheme.typography.titleLarge)
+            }
 
             // Customizable Queue BPM Presets card
             Surface(
@@ -1600,8 +1771,9 @@ private fun CadenceSettingsPane(
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
+                        SettingsLeadingIconBadge(icon = CadenceIcons.DirectionsRun)
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
                                 text = "Queue BPM Presets",
@@ -1621,6 +1793,8 @@ private fun CadenceSettingsPane(
                                 .testTag("reset_presets_button")
                                 .pointerHoverIcon(PointerIcon.Hand)
                         ) {
+                            Icon(CadenceIcons.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(4.dp))
                             Text("Reset", maxLines = 1, softWrap = false)
                         }
                     }
@@ -1643,17 +1817,25 @@ private fun CadenceSettingsPane(
                                     .pointerHoverIcon(PointerIcon.Hand)
                             ) {
                                 Row(
-                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
                                     verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
                                 ) {
                                     Text(
-                                        text = if (canRemove) "$preset ×" else "$preset",
+                                        text = "$preset",
                                         style = MaterialTheme.typography.labelLarge,
                                         color = MaterialTheme.colorScheme.onPrimaryContainer,
                                         maxLines = 1,
                                         softWrap = false
                                     )
+                                    if (canRemove) {
+                                        Icon(
+                                            imageVector = CadenceIcons.Close,
+                                            contentDescription = "Remove $preset BPM preset",
+                                            tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -1691,6 +1873,8 @@ private fun CadenceSettingsPane(
                                 .testTag("add_preset_bpm_button")
                                 .pointerHoverIcon(PointerIcon.Hand)
                         ) {
+                            Icon(CadenceIcons.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(4.dp))
                             Text("Add", maxLines = 1, softWrap = false)
                         }
                     }
@@ -1698,6 +1882,7 @@ private fun CadenceSettingsPane(
             }
 
             SettingsToggleRow(
+                icon = CadenceIcons.Tune,
                 title = "Smart Half/Double-Time Match",
                 subtitle = "Matches 85 BPM tracks to 170 BPM at 1.00× (2 steps per beat) instead of 2.00×.",
                 checked = state.settings.smartHarmonicMatch,
@@ -1705,6 +1890,7 @@ private fun CadenceSettingsPane(
             )
 
             SettingsToggleRow(
+                icon = CadenceIcons.GraphicEq,
                 title = "Preserve Vocal Pitch",
                 subtitle = "Time-stretch tempo without chipmunk vocals on YouTube Music and local audio.",
                 checked = state.settings.preservePitch,
@@ -1712,6 +1898,7 @@ private fun CadenceSettingsPane(
             )
 
             SettingsToggleRow(
+                icon = CadenceIcons.BatterySaver,
                 title = "Audio-Saver Video Quality (240p)",
                 subtitle = "Lowers YouTube video resolution to 240p while keeping smooth audio quality to save battery and data.",
                 checked = state.settings.audioSaverMode,
@@ -1719,6 +1906,7 @@ private fun CadenceSettingsPane(
             )
 
             SettingsToggleRow(
+                icon = CadenceIcons.RepeatOne,
                 title = "Repeat Current Song",
                 subtitle = "Loop the active song continuously at ${state.settings.targetBpm} BPM.",
                 checked = state.settings.repeatMode == RepeatMode.REPEAT_ONE,
@@ -1726,6 +1914,7 @@ private fun CadenceSettingsPane(
             )
 
             SettingsToggleRow(
+                icon = CadenceIcons.Metronome,
                 title = "Cadence Metronome Click",
                 subtitle = "Plays a subtle beat click at ${state.settings.targetBpm} BPM during playback.",
                 checked = state.settings.metronomeEnabled,
@@ -1743,16 +1932,24 @@ private fun CadenceSettingsPane(
                         .padding(14.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    Text(
-                        text = "BPM Scan Listen Duration: ${state.settings.bpmScanDurationSeconds}s",
-                        style = MaterialTheme.typography.titleSmall,
-                        modifier = Modifier.testTag("settings_scan_duration_label")
-                    )
-                    Text(
-                        text = "How long Cadence listens to a playing song at 1.0× speed before locking in its BPM (default 15s).",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        SettingsLeadingIconBadge(icon = CadenceIcons.Timer)
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "BPM Scan Listen Duration: ${state.settings.bpmScanDurationSeconds}s",
+                                style = MaterialTheme.typography.titleSmall,
+                                modifier = Modifier.testTag("settings_scan_duration_label")
+                            )
+                            Text(
+                                text = "How long Cadence listens to a playing song at 1.0× speed before locking in its BPM (default 15s).",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
                     Slider(
                         value = state.settings.bpmScanDurationSeconds.toFloat(),
                         onValueChange = { onUpdateBpmScanDuration(it.roundToInt()) },
@@ -1769,14 +1966,33 @@ private fun CadenceSettingsPane(
                     ) {
                         CadenceSettings.BPM_SCAN_DURATION_OPTIONS.forEach { sec ->
                             val selected = state.settings.bpmScanDurationSeconds == sec
-                            Surface(
-                                onClick = { onUpdateBpmScanDuration(sec) },
-                                shape = CircleShape,
-                                color = if (selected) {
+                            val durColor by animateColorAsState(
+                                targetValue = if (selected) {
                                     MaterialTheme.colorScheme.primary
                                 } else {
                                     MaterialTheme.colorScheme.surfaceContainerLowest
                                 },
+                                animationSpec = CadenceMotion.colorSpec,
+                                label = "settingsDurColor"
+                            )
+                            val durText by animateColorAsState(
+                                targetValue = if (selected) {
+                                    MaterialTheme.colorScheme.onPrimary
+                                } else {
+                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                },
+                                animationSpec = CadenceMotion.colorSpec,
+                                label = "settingsDurText"
+                            )
+                            val durCorner by animateDpAsState(
+                                targetValue = if (selected) 14.dp else 24.dp,
+                                animationSpec = CadenceMotion.fastSpatial(),
+                                label = "settingsDurCorner"
+                            )
+                            Surface(
+                                onClick = { onUpdateBpmScanDuration(sec) },
+                                shape = RoundedCornerShape(durCorner),
+                                color = durColor,
                                 modifier = Modifier
                                     .minimumInteractiveComponentSize()
                                     .defaultMinSize(minWidth = 52.dp, minHeight = 48.dp)
@@ -1790,11 +2006,7 @@ private fun CadenceSettingsPane(
                                     Text(
                                         text = "${sec}s",
                                         style = MaterialTheme.typography.labelLarge,
-                                        color = if (selected) {
-                                            MaterialTheme.colorScheme.onPrimary
-                                        } else {
-                                            MaterialTheme.colorScheme.onSurfaceVariant
-                                        },
+                                        color = durText,
                                         maxLines = 1,
                                         softWrap = false
                                     )
@@ -1813,10 +2025,16 @@ private fun CadenceSettingsPane(
                     modifier = Modifier.padding(14.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Text(
-                        text = "Max Speed Multiplier: ${"%.2f×".format(state.settings.maxSpeed)}",
-                        style = MaterialTheme.typography.titleSmall
-                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        SettingsLeadingIconBadge(icon = CadenceIcons.Speed)
+                        Text(
+                            text = "Max Speed Multiplier: ${"%.2f×".format(state.settings.maxSpeed)}",
+                            style = MaterialTheme.typography.titleSmall
+                        )
+                    }
                     Slider(
                         value = state.settings.maxSpeed,
                         onValueChange = { onUpdateSpeedBounds(state.settings.minSpeed, it) },
@@ -1848,6 +2066,8 @@ private fun CadenceSettingsPane(
                     .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
                     .pointerHoverIcon(PointerIcon.Hand)
             ) {
+                Icon(CadenceIcons.Speaker, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(8.dp))
                 Text("Select Audio Output Device", maxLines = 1, softWrap = false)
             }
 
@@ -1862,6 +2082,8 @@ private fun CadenceSettingsPane(
                     .testTag("print_pace_sheet_button")
                     .pointerHoverIcon(PointerIcon.Hand)
             ) {
+                Icon(CadenceIcons.Print, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(8.dp))
                 Text("Print Run Pace Sheet (PDF)", maxLines = 1, softWrap = false)
             }
 
@@ -1878,6 +2100,8 @@ private fun CadenceSettingsPane(
                         .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
                         .pointerHoverIcon(PointerIcon.Hand)
                 ) {
+                    Icon(CadenceIcons.Upload, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
                     Text("Export JSON", maxLines = 1, softWrap = false)
                 }
                 OutlinedButton(
@@ -1889,6 +2113,8 @@ private fun CadenceSettingsPane(
                         .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
                         .pointerHoverIcon(PointerIcon.Hand)
                 ) {
+                    Icon(CadenceIcons.Download, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
                     Text("Import JSON", maxLines = 1, softWrap = false)
                 }
             }
@@ -1906,6 +2132,8 @@ private fun CadenceSettingsPane(
                         .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
                         .pointerHoverIcon(PointerIcon.Hand)
                 ) {
+                    Icon(CadenceIcons.OpenInNew, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
                     Text("New Window", maxLines = 1, softWrap = false)
                 }
                 OutlinedButton(
@@ -1917,6 +2145,8 @@ private fun CadenceSettingsPane(
                         .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
                         .pointerHoverIcon(PointerIcon.Hand)
                 ) {
+                    Icon(CadenceIcons.Keyboard, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
                     Text("Shortcuts", maxLines = 1, softWrap = false)
                 }
             }
@@ -1927,7 +2157,58 @@ private fun CadenceSettingsPane(
 }
 
 @Composable
+private fun SettingsLeadingIconBadge(
+    icon: ImageVector,
+    active: Boolean = false,
+    modifier: Modifier = Modifier
+) {
+    val containerColor by animateColorAsState(
+        targetValue = if (active) {
+            MaterialTheme.colorScheme.primary
+        } else {
+            MaterialTheme.colorScheme.secondaryContainer
+        },
+        animationSpec = CadenceMotion.colorSpec,
+        label = "settingsBadgeContainer"
+    )
+    val contentColor by animateColorAsState(
+        targetValue = if (active) {
+            MaterialTheme.colorScheme.onPrimary
+        } else {
+            MaterialTheme.colorScheme.onSecondaryContainer
+        },
+        animationSpec = CadenceMotion.colorSpec,
+        label = "settingsBadgeContent"
+    )
+    val badgeScale by animateFloatAsState(
+        targetValue = if (active) 1.06f else 1f,
+        animationSpec = CadenceMotion.quickSpatial(),
+        label = "settingsBadgeScale"
+    )
+    Surface(
+        shape = CircleShape,
+        color = containerColor,
+        modifier = modifier
+            .size(36.dp)
+            .graphicsLayer {
+                scaleX = badgeScale
+                scaleY = badgeScale
+            }
+    ) {
+        Box(contentAlignment = Alignment.Center) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = contentColor,
+                modifier = Modifier.size(20.dp)
+            )
+        }
+    }
+}
+
+@Composable
 private fun SettingsToggleRow(
+    icon: ImageVector,
     title: String,
     subtitle: String,
     checked: Boolean,
@@ -1944,6 +2225,7 @@ private fun SettingsToggleRow(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(12.dp)
         ) {
+            SettingsLeadingIconBadge(icon = icon, active = checked)
             Column(modifier = Modifier.weight(1f)) {
                 Text(text = title, style = MaterialTheme.typography.titleSmall)
                 Text(
@@ -2030,8 +2312,22 @@ private fun CompactNowPlayingMiniBar(
                 )
             }
 
+            val miniPlayInteraction = remember { MutableInteractionSource() }
+            val miniPlayPressed by miniPlayInteraction.collectIsPressedAsState()
+            val miniPlayCorner by animateDpAsState(
+                targetValue = if (isPlaying) 14.dp else 24.dp,
+                animationSpec = CadenceMotion.fastSpatial(),
+                label = "miniPlayCorner"
+            )
+            val miniPlayScale by animateFloatAsState(
+                targetValue = if (miniPlayPressed) 0.90f else 1f,
+                animationSpec = CadenceMotion.quickSpatial(),
+                label = "miniPlayScale"
+            )
             FilledIconButton(
                 onClick = onTogglePlayPause,
+                interactionSource = miniPlayInteraction,
+                shape = RoundedCornerShape(miniPlayCorner),
                 colors = IconButtonDefaults.filledIconButtonColors(
                     containerColor = MaterialTheme.colorScheme.primary,
                     contentColor = MaterialTheme.colorScheme.onPrimary
@@ -2039,13 +2335,23 @@ private fun CompactNowPlayingMiniBar(
                 modifier = Modifier
                     .minimumInteractiveComponentSize()
                     .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                    .graphicsLayer {
+                        scaleX = miniPlayScale
+                        scaleY = miniPlayScale
+                    }
                     .testTag("mini_play_pause_button")
                     .pointerHoverIcon(PointerIcon.Hand)
             ) {
-                Icon(
-                    imageVector = if (isPlaying) CadenceIcons.Pause else CadenceIcons.Play,
-                    contentDescription = if (isPlaying) "Pause" else "Play"
-                )
+                AnimatedContent(
+                    targetState = isPlaying,
+                    transitionSpec = { CadenceMotion.iconSwapTransition },
+                    label = "miniPlayIcon"
+                ) { playing ->
+                    Icon(
+                        imageVector = if (playing) CadenceIcons.Pause else CadenceIcons.Play,
+                        contentDescription = if (playing) "Pause" else "Play"
+                    )
+                }
             }
 
             IconButton(

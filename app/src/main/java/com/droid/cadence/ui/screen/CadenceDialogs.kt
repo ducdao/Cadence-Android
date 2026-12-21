@@ -1,8 +1,9 @@
 package com.droid.cadence.ui.screen
 
-import androidx.compose.animation.core.Spring
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.spring
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -14,6 +15,8 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
@@ -29,6 +32,7 @@ import androidx.compose.material3.Checkbox
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -71,6 +75,7 @@ import com.droid.cadence.domain.model.Playlist
 import com.droid.cadence.domain.model.Track
 import com.droid.cadence.domain.tempo.TempoEngine
 import com.droid.cadence.ui.icons.CadenceIcons
+import com.droid.cadence.ui.theme.CadenceMotion
 import kotlin.math.roundToInt
 
 @Composable
@@ -147,6 +152,26 @@ fun ImportYouTubePlaylistDialog(
                     onValueChange = onUrlDraftChange,
                     label = { Text("YouTube Song, Video, or Playlist URL") },
                     placeholder = { Text("https://youtu.be/... or youtube.com/watch?v=... or playlist") },
+                    leadingIcon = {
+                        Icon(
+                            imageVector = CadenceIcons.AddLink,
+                            contentDescription = null,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    },
+                    trailingIcon = if (urlDraft.isNotEmpty()) {
+                        {
+                            IconButton(onClick = { onUrlDraftChange("") }) {
+                                Icon(
+                                    imageVector = CadenceIcons.Close,
+                                    contentDescription = "Clear URL",
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                        }
+                    } else {
+                        null
+                    },
                     singleLine = true,
                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
                     keyboardActions = KeyboardActions(onDone = {
@@ -222,6 +247,8 @@ fun ImportYouTubePlaylistDialog(
                             .testTag("import_submit_button")
                             .pointerHoverIcon(PointerIcon.Hand)
                     ) {
+                        Icon(CadenceIcons.Download, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
                         Text(
                             text = if (isImporting) "Importing…" else "Import",
                             maxLines = 1,
@@ -252,11 +279,8 @@ fun TrackBpmEditorDialog(
     val inputFocus = remember { FocusRequester() }
     var tapPulseCount by remember { mutableIntStateOf(0) }
     val tapScale by animateFloatAsState(
-        targetValue = if (tapPulseCount % 2 == 1) 1.04f else 1.0f,
-        animationSpec = spring(
-            dampingRatio = Spring.DampingRatioMediumBouncy,
-            stiffness = Spring.StiffnessMedium
-        ),
+        targetValue = if (tapPulseCount % 2 == 1) 1.045f else 1.0f,
+        animationSpec = CadenceMotion.quickSpatial(),
         label = "tapScale"
     )
 
@@ -293,12 +317,23 @@ fun TrackBpmEditorDialog(
                 modifier = Modifier.padding(24.dp),
                 verticalArrangement = Arrangement.spacedBy(16.dp)
             ) {
-                Text(
-                    text = "Set Song BPM",
-                    style = MaterialTheme.typography.headlineSmall,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Icon(
+                        imageVector = CadenceIcons.Speed,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary
+                    )
+                    Text(
+                        text = "Set Song BPM",
+                        style = MaterialTheme.typography.headlineSmall,
+                        modifier = Modifier.weight(1f),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
                 Text(
                     text = "${track.title} · ${track.artist}",
                     style = MaterialTheme.typography.bodyMedium,
@@ -352,11 +387,17 @@ fun TrackBpmEditorDialog(
                                 color = MaterialTheme.colorScheme.onPrimaryContainer
                             )
                         }
-                        Text(
-                            text = TempoEngine.formatRate(previewCalc.playbackRate),
-                            style = MaterialTheme.typography.headlineSmall,
-                            color = MaterialTheme.colorScheme.onPrimaryContainer
-                        )
+                        AnimatedContent(
+                            targetState = TempoEngine.formatRate(previewCalc.playbackRate),
+                            transitionSpec = { CadenceMotion.compactLabelTransform },
+                            label = "bpmDialogRatePreview"
+                        ) { formattedRate ->
+                            Text(
+                                text = formattedRate,
+                                style = MaterialTheme.typography.headlineSmall,
+                                color = MaterialTheme.colorScheme.onPrimaryContainer
+                            )
+                        }
                     }
                 }
 
@@ -380,6 +421,8 @@ fun TrackBpmEditorDialog(
                             .testTag("tap_tempo_button")
                             .pointerHoverIcon(PointerIcon.Hand)
                     ) {
+                        Icon(CadenceIcons.TouchApp, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
                         Text(
                             text = tapTempoBpm?.let { "Tap Beat (${it.roundToInt()} BPM)" } ?: "Tap Along to Beat",
                             maxLines = 1,
@@ -394,6 +437,8 @@ fun TrackBpmEditorDialog(
                             .defaultMinSize(minWidth = 48.dp, minHeight = 52.dp)
                             .pointerHoverIcon(PointerIcon.Hand)
                     ) {
+                        Icon(CadenceIcons.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(4.dp))
                         Text("Reset", maxLines = 1, softWrap = false)
                     }
                 }
@@ -407,24 +452,54 @@ fun TrackBpmEditorDialog(
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 item(key = "dialog_dur_label") {
-                                    Text(
-                                        text = "Listen time:",
-                                        style = MaterialTheme.typography.labelMedium,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        maxLines = 1,
-                                        softWrap = false
-                                    )
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = CadenceIcons.Timer,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                        Text(
+                                            text = "Listen time:",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 1,
+                                            softWrap = false
+                                        )
+                                    }
                                 }
                                 items(CadenceSettings.BPM_SCAN_DURATION_OPTIONS, key = { it }) { sec ->
                                     val selected = settings.bpmScanDurationSeconds == sec
-                                    Surface(
-                                        onClick = { onChangeScanDuration(sec) },
-                                        shape = CircleShape,
-                                        color = if (selected) {
+                                    val durColor by animateColorAsState(
+                                        targetValue = if (selected) {
                                             MaterialTheme.colorScheme.primary
                                         } else {
                                             MaterialTheme.colorScheme.surfaceContainerLowest
                                         },
+                                        animationSpec = CadenceMotion.colorSpec,
+                                        label = "dialogDurColor"
+                                    )
+                                    val durText by animateColorAsState(
+                                        targetValue = if (selected) {
+                                            MaterialTheme.colorScheme.onPrimary
+                                        } else {
+                                            MaterialTheme.colorScheme.onSurfaceVariant
+                                        },
+                                        animationSpec = CadenceMotion.colorSpec,
+                                        label = "dialogDurText"
+                                    )
+                                    val durCorner by animateDpAsState(
+                                        targetValue = if (selected) 14.dp else 24.dp,
+                                        animationSpec = CadenceMotion.fastSpatial(),
+                                        label = "dialogDurCorner"
+                                    )
+                                    Surface(
+                                        onClick = { onChangeScanDuration(sec) },
+                                        shape = RoundedCornerShape(durCorner),
+                                        color = durColor,
                                         modifier = Modifier
                                             .minimumInteractiveComponentSize()
                                             .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
@@ -438,11 +513,7 @@ fun TrackBpmEditorDialog(
                                             Text(
                                                 text = "${sec}s",
                                                 style = MaterialTheme.typography.labelMedium,
-                                                color = if (selected) {
-                                                    MaterialTheme.colorScheme.onPrimary
-                                                } else {
-                                                    MaterialTheme.colorScheme.onSurfaceVariant
-                                                },
+                                                color = durText,
                                                 maxLines = 1,
                                                 softWrap = false
                                             )
@@ -461,8 +532,8 @@ fun TrackBpmEditorDialog(
                                 .testTag("dialog_listen_scan_bpm_button")
                                 .pointerHoverIcon(PointerIcon.Hand)
                         ) {
-                            Icon(CadenceIcons.PulseWave, contentDescription = null)
-                            Spacer(Modifier.widthIn(min = 8.dp))
+                            Icon(CadenceIcons.Sensors, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(8.dp))
                             Text(
                                 text = "Listen & Scan BPM (${settings.bpmScanDurationSeconds}s)",
                                 maxLines = 1,
@@ -497,6 +568,8 @@ fun TrackBpmEditorDialog(
                             .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
                             .pointerHoverIcon(PointerIcon.Hand)
                     ) {
+                        Icon(CadenceIcons.Check, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
                         Text("Save BPM", maxLines = 1, softWrap = false)
                     }
                 }
@@ -661,10 +734,23 @@ fun AudioOutputPickerDialog(
                 modifier = Modifier.padding(24.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                Text(
-                    text = "Audio Output Device",
-                    style = MaterialTheme.typography.headlineSmall
-                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Icon(
+                        imageVector = CadenceIcons.Speaker,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary
+                    )
+                    Text(
+                        text = "Audio Output Device",
+                        style = MaterialTheme.typography.headlineSmall,
+                        modifier = Modifier.weight(1f),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
                 FilledTonalButton(
                     onClick = {
                         onSelect(null)
@@ -677,6 +763,12 @@ fun AudioOutputPickerDialog(
                         .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
                         .pointerHoverIcon(PointerIcon.Hand)
                 ) {
+                    Icon(
+                        imageVector = if (selectedDeviceId == null) CadenceIcons.Check else CadenceIcons.Speaker,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(Modifier.width(8.dp))
                     Text(
                         text = if (selectedDeviceId == null) "System Default (Active)" else "System Default",
                         maxLines = 1,
@@ -698,6 +790,12 @@ fun AudioOutputPickerDialog(
                             .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
                             .pointerHoverIcon(PointerIcon.Hand)
                     ) {
+                        Icon(
+                            imageVector = if (isSelected) CadenceIcons.Check else CadenceIcons.Speaker,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(Modifier.width(8.dp))
                         Text(
                             text = "${dev.name} (${dev.typeLabel})${if (isSelected) " · Active" else ""}",
                             maxLines = 1,
@@ -763,12 +861,23 @@ fun PaceSheetPreviewDialog(
                 modifier = Modifier.padding(22.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                Text(
-                    text = "Run Pace Sheet",
-                    style = MaterialTheme.typography.headlineSmall,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Icon(
+                        imageVector = CadenceIcons.DirectionsRun,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary
+                    )
+                    Text(
+                        text = "Run Pace Sheet",
+                        style = MaterialTheme.typography.headlineSmall,
+                        modifier = Modifier.weight(1f),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
 
                 Surface(
                     shape = RoundedCornerShape(16.dp),
@@ -915,7 +1024,117 @@ fun PaceSheetPreviewDialog(
                             .testTag("pace_sheet_print_button")
                             .pointerHoverIcon(PointerIcon.Hand)
                     ) {
+                        Icon(CadenceIcons.Print, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
                         Text("Print / Save PDF", maxLines = 1, softWrap = false)
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun RenamePlaylistDialog(
+    nameDraft: String,
+    onNameDraftChange: (String) -> Unit,
+    onDismiss: () -> Unit,
+    onSave: (String) -> Unit,
+    onTextFocusChanged: (Boolean) -> Unit
+) {
+    val inputFocus = remember { FocusRequester() }
+    LaunchedEffect(Unit) {
+        runCatching { inputFocus.requestFocus() }
+    }
+
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        Surface(
+            shape = RoundedCornerShape(28.dp),
+            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+            tonalElevation = 6.dp,
+            modifier = Modifier
+                .padding(horizontal = 16.dp)
+                .widthIn(max = 480.dp)
+                .fillMaxWidth()
+                .testTag("rename_playlist_dialog")
+                .onPreviewKeyEvent { ev ->
+                    if (ev.type == KeyEventType.KeyDown && ev.key == Key.Escape) {
+                        onDismiss()
+                        true
+                    } else {
+                        false
+                    }
+                }
+        ) {
+            Column(
+                modifier = Modifier.padding(24.dp),
+                verticalArrangement = Arrangement.spacedBy(16.dp)
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Icon(
+                        imageVector = CadenceIcons.Edit,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary
+                    )
+                    Text(
+                        text = "Rename Playlist",
+                        style = MaterialTheme.typography.headlineSmall,
+                        modifier = Modifier.weight(1f),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+
+                OutlinedTextField(
+                    value = nameDraft,
+                    onValueChange = onNameDraftChange,
+                    label = { Text("Playlist name") },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                    keyboardActions = KeyboardActions(onDone = {
+                        if (nameDraft.isNotBlank()) onSave(nameDraft.trim())
+                    }),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("rename_playlist_field")
+                        .focusRequester(inputFocus)
+                        .onFocusChanged { onTextFocusChanged(it.isFocused) }
+                        .pointerHoverIcon(PointerIcon.Text)
+                )
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp, Alignment.End),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    TextButton(
+                        onClick = onDismiss,
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                            .pointerHoverIcon(PointerIcon.Hand)
+                    ) {
+                        Text("Cancel", maxLines = 1, softWrap = false)
+                    }
+                    Button(
+                        onClick = { onSave(nameDraft.trim()) },
+                        enabled = nameDraft.isNotBlank(),
+                        shape = CircleShape,
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                            .testTag("confirm_rename_playlist_button")
+                            .pointerHoverIcon(PointerIcon.Hand)
+                    ) {
+                        Icon(CadenceIcons.Check, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Save", maxLines = 1, softWrap = false)
                     }
                 }
             }

@@ -337,6 +337,13 @@ class CadenceDatabaseHelper(
         }
     }
 
+    fun renamePlaylist(playlistId: String, newName: String) {
+        val trimmed = newName.trim()
+        if (trimmed.isEmpty()) return
+        val cv = ContentValues().apply { put("name", trimmed) }
+        writableDatabase.update("playlists", cv, "id = ?", arrayOf(playlistId))
+    }
+
     fun deleteTrack(trackId: String) {
         writableDatabase.delete("tracks", "id = ?", arrayOf(trackId))
     }

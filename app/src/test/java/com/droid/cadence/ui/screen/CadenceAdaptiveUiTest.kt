@@ -22,6 +22,7 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performKeyInput
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performTextClearance
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.pressKey
@@ -901,5 +902,63 @@ class CadenceAdaptiveUiTest {
         composeRule.onNodeWithTag("pace_sheet_print_button").assertIsDisplayed().performClick()
         composeRule.waitForIdle()
         assertTrue("Expected Print / Save PDF button inside Pace Sheet dialog to trigger printing", printCalled)
+    }
+
+    @Test
+    @Config(qualifiers = "w360dp-h800dp")
+    fun renamePlaylist_worksFromBothQueueAndLibraryTabs() {
+        val vm = createViewModel()
+        composeRule.setContent {
+            CadenceTheme {
+                CadenceApp(
+                    viewModel = vm,
+                    windowLayoutInfo = null,
+                    isInPictureInPicture = false,
+                    isFullscreen = false,
+                    onToggleFullscreen = {},
+                    onPickLocalAudio = {},
+                    onExportSnapshot = {},
+                    onImportSnapshot = {},
+                    onOpenNewWindow = {},
+                    onOpenExternalYouTube = {},
+                    onCopyDroppedUri = {}
+                )
+            }
+        }
+        composeRule.waitForIdle()
+
+        vm.generateCalibrationTracks()
+        composeRule.waitUntil(3000) { vm.uiState.value.activePlaylist != null }
+        composeRule.waitForIdle()
+        val plId = vm.uiState.value.activePlaylist!!.id
+
+        // 1. Rename from Queue tab 3-dot overflow menu
+        composeRule.onNodeWithTag("queue_overflow_button").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("menu_rename_playlist").assertIsDisplayed().performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("rename_playlist_dialog").assertIsDisplayed()
+        composeRule.onNodeWithTag("rename_playlist_field").performTextClearance()
+        composeRule.onNodeWithTag("rename_playlist_field").performTextInput("Morning 10K Mix")
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("confirm_rename_playlist_button").performClick()
+        composeRule.waitForIdle()
+        assertEquals("Morning 10K Mix", vm.uiState.value.activePlaylist!!.name)
+
+        // 2. Rename from Library tab playlist 3-dot menu
+        composeRule.onNodeWithTag("nav_library").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("playlist_menu_$plId").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("playlist_rename_$plId").assertIsDisplayed().performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("rename_playlist_dialog").assertIsDisplayed()
+        composeRule.onNodeWithTag("rename_playlist_field").performTextClearance()
+        composeRule.onNodeWithTag("rename_playlist_field").performTextInput("Race Day 170")
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("confirm_rename_playlist_button").performClick()
+        composeRule.waitForIdle()
+        assertEquals("Race Day 170", vm.uiState.value.activePlaylist!!.name)
+        composeRule.onNodeWithText("Race Day 170").assertIsDisplayed()
     }
 }

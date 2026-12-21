@@ -2,12 +2,16 @@ package com.droid.cadence.ui.components
 
 import android.content.Context
 import android.os.PowerManager
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.hoverable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsHoveredAsState
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -47,7 +51,9 @@ import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import com.droid.cadence.ui.theme.CadenceMotion
 import androidx.compose.ui.input.pointer.PointerIcon
 import androidx.compose.ui.input.pointer.pointerHoverIcon
 import androidx.compose.ui.input.pointer.pointerInput
@@ -77,6 +83,22 @@ fun CadenceTooltipIconButton(
     containerColor: Color = Color.Transparent
 ) {
     val interactionSource = remember { MutableInteractionSource() }
+    val pressed by interactionSource.collectIsPressedAsState()
+    val pressScale by animateFloatAsState(
+        targetValue = if (pressed) 0.88f else 1f,
+        animationSpec = CadenceMotion.quickSpatial(),
+        label = "iconButtonPressScale"
+    )
+    val animatedContainer by animateColorAsState(
+        targetValue = containerColor,
+        animationSpec = CadenceMotion.colorSpec,
+        label = "iconButtonContainer"
+    )
+    val animatedTint by animateColorAsState(
+        targetValue = tint,
+        animationSpec = CadenceMotion.colorSpec,
+        label = "iconButtonTint"
+    )
     TooltipBox(
         positionProvider = TooltipDefaults.rememberTooltipPositionProvider(TooltipAnchorPosition.Above),
         tooltip = {
@@ -91,12 +113,16 @@ fun CadenceTooltipIconButton(
             enabled = enabled,
             interactionSource = interactionSource,
             colors = IconButtonDefaults.iconButtonColors(
-                containerColor = containerColor,
-                contentColor = tint
+                containerColor = animatedContainer,
+                contentColor = animatedTint
             ),
             modifier = modifier
                 .minimumInteractiveComponentSize()
                 .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                .graphicsLayer {
+                    scaleX = pressScale
+                    scaleY = pressScale
+                }
                 .hoverable(interactionSource)
                 .pointerHoverIcon(PointerIcon.Hand)
         ) {
@@ -170,11 +196,25 @@ fun DraggableSplitDivider(
     val hovered by interactionSource.collectIsHoveredAsState()
     val density = LocalDensity.current
     val latestOnDrag by rememberUpdatedState(onDragDeltaDp)
-    val handleColor = if (hovered) {
-        MaterialTheme.colorScheme.primary
-    } else {
-        MaterialTheme.colorScheme.outlineVariant
-    }
+    val handleColor by animateColorAsState(
+        targetValue = if (hovered) {
+            MaterialTheme.colorScheme.primary
+        } else {
+            MaterialTheme.colorScheme.outlineVariant
+        },
+        animationSpec = CadenceMotion.colorSpec,
+        label = "splitDividerColor"
+    )
+    val handleWidth by animateDpAsState(
+        targetValue = if (hovered) 5.dp else 3.dp,
+        animationSpec = CadenceMotion.quickSpatial(),
+        label = "splitDividerWidth"
+    )
+    val handleHeight by animateDpAsState(
+        targetValue = if (hovered) 60.dp else 48.dp,
+        animationSpec = CadenceMotion.quickSpatial(),
+        label = "splitDividerHeight"
+    )
 
     Box(
         modifier = modifier
@@ -193,8 +233,8 @@ fun DraggableSplitDivider(
     ) {
         Box(
             modifier = Modifier
-                .width(if (hovered) 4.dp else 3.dp)
-                .height(48.dp)
+                .width(handleWidth)
+                .height(handleHeight)
                 .clip(CircleShape)
                 .background(handleColor)
         )

@@ -1455,6 +1455,27 @@ class CadenceViewModel(
         }
     }
 
+    fun renamePlaylist(playlistId: String, newName: String) {
+        val trimmed = newName.trim()
+        if (trimmed.isEmpty()) {
+            _uiState.update { it.copy(errorMessage = "Playlist name cannot be empty.") }
+            return
+        }
+        val exists = _uiState.value.playlists.any { it.id == playlistId }
+        if (!exists) return
+        _uiState.update { state ->
+            state.copy(
+                playlists = state.playlists.map { pl ->
+                    if (pl.id == playlistId) pl.copy(name = trimmed) else pl
+                },
+                statusMessage = "Renamed playlist to \"$trimmed\"."
+            )
+        }
+        viewModelScope.launch {
+            repository.renamePlaylist(playlistId, trimmed)
+        }
+    }
+
     fun deletePlaylist(playlistId: String) {
         viewModelScope.launch {
             if (_uiState.value.activePlaylistId == playlistId) {
