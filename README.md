@@ -53,49 +53,26 @@
 
 ---
 
-## How to Sideload on Android 16+
+## Install on Android 16+ (Sideload)
 
-Because **Cadence** is distributed as a self-signed / debug APK rather than through the Google Play Store, you install it by sideloading the `.apk` file.
+Download the latest `Cadence-<version>-DEBUG.apk` from [Releases / Tags](https://github.com/ducdao/Cadence-Android/tags) (or build from source below), then follow these 4 quick steps:
 
-### Option 1: Install Directly on Your Android 16+ Device
+| 1. Pause Advanced Protection *(if enabled)* | 2. Allow Unknown Apps |
+| :---: | :---: |
+| <img src="docs/screenshots/install-step-1-advanced-protection.png" alt="Step 1: Pause Advanced Protection in Android 16 Security and privacy settings" width="300" /> | <img src="docs/screenshots/install-step-2-unknown-apps.png" alt="Step 2: Enable Allow from this source for Files or Chrome" width="300" /> |
+| **Settings → Security & privacy → Advanced Protection** → pause/turn off temporarily *(skip if already off)*. | **Settings → Apps → Special app access → Install unknown apps** → pick **Files** (or **Chrome**) → toggle **ON**. |
 
-1. **Download the APK**
-   - Download the latest `Cadence-<version>-DEBUG.apk` (e.g., `Cadence-1.6.4-DEBUG.apk`) from the [Releases / Tags](https://github.com/ducdao/Cadence-Android/tags) page or copy it from your local build output (`app/build/outputs/apk/debug/`).
+| 3. Open APK & Install | 4. Confirm Play Protect *(if shown)* |
+| :---: | :---: |
+| <img src="docs/screenshots/install-step-3-install-apk.png" alt="Step 3: Open Cadence APK in Downloads and tap Install" width="300" /> | <img src="docs/screenshots/install-step-4-play-protect.png" alt="Step 4: Tap More details then Install anyway on Play Protect prompt" width="300" /> |
+| Open **Files → Downloads**, tap `Cadence-1.6.4-DEBUG.apk`, and tap **Install**. | If Play Protect flags the local debug key, tap **More details → Install anyway**. |
 
-2. **Check Android 16's Advanced Protection Mode *(if enabled)***
-   - Android 16 introduced a device-wide **Advanced Protection** toggle that blocks all APK sideloading and grays out the *Install unknown apps* setting.
-   - If *Install unknown apps* is grayed out or blocked:
-     1. Open **Settings → Security & privacy → Advanced Protection** (or **Device protection**).
-     2. Tap **Pause temporarily** or turn off **Advanced Protection** and confirm with your PIN, password, or biometrics.
+> **After installing**: Allow **Notifications** on first launch for lock-screen controls. You can re-enable **Advanced Protection** and turn off **Install unknown apps** right afterward.
 
-3. **Allow Installing Unknown Apps**
-   - Open **Settings → Apps → Special app access → Install unknown apps**.
-   - Select the app you'll use to open the APK (for example, **Files** or **Chrome**).
-   - Toggle on **Allow from this source**.
-
-4. **Install the APK**
-   - Open your **Files** app, navigate to **Downloads**, and tap `Cadence-<version>-DEBUG.apk`.
-   - Tap **Install**.
-
-5. **Handle Google Play Protect Prompt *(if shown)***
-   - Because debug builds are signed with a local development key, Google Play Protect may display an *"Unrecognized app"* / *"Unsafe app blocked"* notice.
-   - Tap **More details → Install anyway** (or let Play Protect scan it if prompted), then confirm with your screen lock if requested.
-
-6. **Post-Install Recommendations**
-   - Launch **Cadence** and allow the **Notifications** permission when prompted so background playback controls appear on your lock screen and notification shade.
-   - *(Optional)* Re-enable **Advanced Protection** and revoke **Install unknown apps** for your file manager/browser afterward.
-
----
-
-### Option 2: Install via ADB (From a Computer)
-
-If you have **USB Debugging** (or **Wireless Debugging**) enabled in **Settings → System → Developer options**, you can install directly without changing browser/file-manager permissions:
-
+**Or install in one command via ADB** *(with USB/Wireless Debugging enabled and Advanced Protection paused)*:
 ```bash
 adb install -r Cadence-1.6.4-DEBUG.apk
 ```
-
-*(If **Advanced Protection Mode** is active on Android 16+, pause it first before running `adb install`.)*
 
 ---
 
