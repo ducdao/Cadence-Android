@@ -3,7 +3,6 @@ package com.droid.cadence.player
 import android.annotation.SuppressLint
 import android.content.Context
 import android.graphics.Bitmap
-import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.webkit.JavascriptInterface
@@ -34,8 +33,10 @@ import java.util.Locale
  * or the user switches tabs, paired with CadencePlaybackService (mediaPlayback foreground service).
  */
 class BackgroundCapableWebView(context: Context) : WebView(context) {
+    // Only keep Chromium visible in background while audio is actively playing;
+    // leaving this true while paused can confuse Window surface lifecycle on Activity resume.
     @Volatile
-    var keepPlayingInBackground: Boolean = true
+    var keepPlayingInBackground: Boolean = false
 
     override fun onWindowVisibilityChanged(visibility: Int) {
         if (keepPlayingInBackground && visibility != View.VISIBLE) {
@@ -179,8 +180,25 @@ object YouTubeSpeedScript {
             '  margin:0 !important; padding:0 !important; z-index:99999 !important; background:#000 !important; } ' +
             'video.html5-main-video, video { ' +
             '  position:fixed !important; top:0 !important; left:0 !important; ' +
-            '  width:100vw !important; height:100vh !important; object-fit:contain !important; }';
+            '  width:100vw !important; height:100vh !important; object-fit:contain !important; } ' +
+            'body.cadence-mini-mode .ytp-chrome-top, body.cadence-mini-mode .ytp-chrome-bottom, ' +
+            'body.cadence-mini-mode .ytp-gradient-top, body.cadence-mini-mode .ytp-gradient-bottom, ' +
+            'body.cadence-mini-mode .player-controls-content, body.cadence-mini-mode ytm-custom-control, ' +
+            'body.cadence-mini-mode .ytp-spinner, body.cadence-mini-mode .ytp-bezel { display:none !important; }';
           (document.head || document.documentElement).appendChild(style);
+        })();
+    """.trimIndent()
+
+    fun buildMiniModeScript(miniMode: Boolean): String = """
+        (function() {
+          window.__cadenceMiniMode = ${if (miniMode) "true" else "false"};
+          if (document.body) {
+            if (window.__cadenceMiniMode) {
+              document.body.classList.add('cadence-mini-mode');
+            } else {
+              document.body.classList.remove('cadence-mini-mode');
+            }
+          }
         })();
     """.trimIndent()
 
@@ -362,7 +380,8 @@ object YouTubeSpeedScript {
               if (window.__cadenceTimer) {
                 clearInterval(window.__cadenceTimer);
               }
-              window.__cadenceTimer = setInterval(applyCadence, window.__cadenceBgMode ? 5000 : 2000);
+              var intervalMs = window.__cadenceBgMode ? 5000 : (window.__cadenceTelemetryEnabled === false ? 4000 : 2000);
+              window.__cadenceTimer = setInterval(applyCadence, intervalMs);
             })();
         """.trimIndent()
     }
@@ -387,6 +406,11 @@ object YouTubeSpeedScript {
     fun buildTelemetryEnabledScript(enabled: Boolean): String = """
         (function() {
           window.__cadenceTelemetryEnabled = ${if (enabled) "true" else "false"};
+          if (window.__cadenceTimer && window.__cadenceApplyFn) {
+            clearInterval(window.__cadenceTimer);
+            var intervalMs = window.__cadenceBgMode ? 5000 : (window.__cadenceTelemetryEnabled === false ? 4000 : 2000);
+            window.__cadenceTimer = setInterval(window.__cadenceApplyFn, intervalMs);
+          }
           ${if (enabled) """
           var v = document.querySelector('video');
           if (v && window.__cadenceShouldPlay && (Date.now() - (window.__cadenceLastReparentAt || 0)) < 2500 && v.paused && !v.ended) {
@@ -668,6 +692,7 @@ class RetainedYouTubeWebViewController(context: Context) {
     private var currentRepeatOne: Boolean = false
     private var currentAudioSaver: Boolean = true
     private var telemetryEnabled: Boolean = true
+    private var isMiniMode: Boolean = false
     private var webViewSleeping: Boolean = false
     private var hasEverAttached: Boolean = false
     private var pendingSleepRunnable: Runnable? = null
@@ -762,6 +787,7 @@ class RetainedYouTubeWebViewController(context: Context) {
                 }.orEmpty()
                 view?.evaluateJavascript(
                     YouTubeSpeedScript.buildTelemetryEnabledScript(telemetryEnabled) + "\n" +
+                        YouTubeSpeedScript.buildMiniModeScript(isMiniMode) + "\n" +
                         YouTubeSpeedScript.buildEnforcementScript(
                             rate = currentRate,
                             preservePitch = currentPitch,
@@ -918,7 +944,21 @@ class RetainedYouTubeWebViewController(context: Context) {
 
     fun onAppForegrounded() {
         if (loadedVideoId != null) {
+            if (currentPlaying || webViewSleeping) {
+                wakeWebView()
+            }
             webView.evaluateJavascript(YouTubeSpeedScript.buildBackgroundModeScript(false), null)
+            webView.invalidate()
+        }
+    }
+
+    fun onWindowResumed() {
+        if (loadedVideoId != null) {
+            if (currentPlaying) {
+                wakeWebView()
+            }
+            webView.invalidate()
+            webView.requestLayout()
         }
     }
 
@@ -956,6 +996,13 @@ class RetainedYouTubeWebViewController(context: Context) {
         if (webView.scaleX != 1f) webView.scaleX = 1f
         if (webView.scaleY != 1f) webView.scaleY = 1f
 
+        val desiredMiniMode = !interactive
+        if (isMiniMode != desiredMiniMode) {
+            isMiniMode = desiredMiniMode
+            if (loadedVideoId != null && currentPlaying) {
+                webView.evaluateJavascript(YouTubeSpeedScript.buildMiniModeScript(desiredMiniMode), null)
+            }
+        }
         val currentParent = webView.parent as? ViewGroup
         if (currentParent === container) {
             val lp = webView.layoutParams
@@ -1021,16 +1068,8 @@ class RetainedYouTubeWebViewController(context: Context) {
     }
 
     companion object {
-        const val MINI_PLAYER_WIDTH_DP = 128f
-        const val MINI_PLAYER_HEIGHT_DP = 72f
+        const val MINI_PLAYER_MIN_HEIGHT_DP = 160f
     }
-}
-
-private class NonInteractiveMiniFrame(context: Context) : FrameLayout(context) {
-    override fun onInterceptTouchEvent(ev: MotionEvent?): Boolean = true
-
-    @SuppressLint("ClickableViewAccessibility")
-    override fun onTouchEvent(event: MotionEvent?): Boolean = false
 }
 
 @Composable
@@ -1077,10 +1116,10 @@ fun YouTubeMusicWebPlayerStage(
 }
 
 /**
- * Visible, unclipped foreground mini-player video stage (128x72dp 16:9, native 1.0x scale)
- * docked above the bottom navigation bar on Queue/Library/Settings tabs. Combined with
- * full-bleed player CSS, 100% of the <video> surface stays visible with zero offscreen FBO
- * scaling or rounded-clip compositor stalls.
+ * Visible, unclipped foreground docked YouTube video stage (full-width x 160dp, native 1.0x scale)
+ * above the bottom navigation bar on Queue/Library/Settings tabs. Keeps both width (>= 320dp) and
+ * height (>= 160dp) above Chromium and YouTube mobile web's 200x140 visible-video threshold using
+ * the exact same FrameLayout host configuration as the Player tab, preventing MSE audio dropouts.
  */
 @Composable
 fun YouTubeMiniPlayerStage(
@@ -1090,17 +1129,17 @@ fun YouTubeMiniPlayerStage(
     val hostRef = remember(controller) { arrayOfNulls<FrameLayout>(1) }
     AndroidView(
         modifier = modifier
-            .width(RetainedYouTubeWebViewController.MINI_PLAYER_WIDTH_DP.dp)
-            .height(RetainedYouTubeWebViewController.MINI_PLAYER_HEIGHT_DP.dp),
+            .fillMaxSize()
+            .height(RetainedYouTubeWebViewController.MINI_PLAYER_MIN_HEIGHT_DP.dp),
         factory = { ctx ->
-            NonInteractiveMiniFrame(ctx).also { frame ->
+            FrameLayout(ctx).also { frame ->
                 hostRef[0] = frame
-                controller.attachTo(frame, interactive = false)
+                controller.attachTo(frame, interactive = true)
             }
         },
         update = { frame ->
             hostRef[0] = frame
-            controller.attachTo(frame, interactive = false)
+            controller.attachTo(frame, interactive = true)
         }
     )
     DisposableEffect(controller) {

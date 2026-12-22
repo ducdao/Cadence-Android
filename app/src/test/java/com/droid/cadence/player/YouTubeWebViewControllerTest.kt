@@ -1,6 +1,7 @@
 package com.droid.cadence.player
 
 import android.app.Application
+import android.view.View
 import android.widget.FrameLayout
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
@@ -149,10 +150,9 @@ class YouTubeWebViewControllerTest {
 
     @Test
     @Config(qualifiers = "w360dp-h800dp")
-    fun switchFromQueueTabToPlayerTab_inCompose_keepsPlaybackActiveAndResumesWebView() {
+    fun switchAcrossAllTabs_inCompose_keepsSameWebViewHostWithoutReparentingOrPausing() {
         val context = ApplicationProvider.getApplicationContext<Application>()
         val webViewController = RetainedYouTubeWebViewController(context)
-        val shadow = Shadows.shadowOf(webViewController.webView)
         val vm = CadenceViewModel(
             repository = FakeCadenceRepository(),
             localAudioEngine = FakeLocalAudioEngine(),
@@ -186,23 +186,20 @@ class YouTubeWebViewControllerTest {
         vm.togglePlayPause()
         composeRule.waitForIdle()
         assertTrue("Expected playback to be active on Queue tab", vm.uiState.value.isPlaying)
-        val queueParent = webViewController.webView.parent
-        assertNotNull("WebView should be attached to Queue mini-player", queueParent)
+        val persistentHost = webViewController.webView.parent
+        assertNotNull("WebView should be attached to persistent dock on Queue tab", persistentHost)
 
-        // Switch from Queue tab to Player tab
-        composeRule.onNodeWithTag("nav_player").performClick()
-        composeRule.waitForIdle()
-
-        assertTrue("Playback state must remain playing after switching to Player tab", vm.uiState.value.isPlaying)
-        val playerParent = webViewController.webView.parent
-        assertNotNull("WebView must be attached to Player stage after switching tabs", playerParent)
-        assertTrue("WebView should have reparented from Queue mini-player to Player stage", playerParent !== queueParent)
-
-        val lastJs = shadow.lastEvaluatedJavascript.orEmpty()
-        assertTrue(
-            "Expected resume script to fire after switching from Queue tab to Player tab while playing, got: $lastJs",
-            lastJs.contains("v.play()") || lastJs.contains("__cadenceLastReparentAt")
-        )
+        // Switching across Player -> Library -> Settings -> Queue must NEVER detach or reparent the WebView
+        listOf("nav_player", "nav_library", "nav_settings", "nav_queue").forEach { tabTag ->
+            composeRule.onNodeWithTag(tabTag).performClick()
+            composeRule.waitForIdle()
+            assertTrue("Playback state must remain playing on $tabTag", vm.uiState.value.isPlaying)
+            assertSame(
+                "WebView must remain attached to the exact same host on $tabTag to prevent audio cutouts",
+                persistentHost,
+                webViewController.webView.parent
+            )
+        }
     }
 
     @Test
@@ -284,5 +281,98 @@ class YouTubeWebViewControllerTest {
             "Expected live listener to inject automatically onPageFinished for new song, got: $afterFinishJs",
             afterFinishJs.contains("scan_next_song") && afterFinishJs.contains("getFloatFrequencyData")
         )
+    }
+
+    @Test
+    @Config(qualifiers = "w360dp-h800dp")
+    fun webViewAncestors_onQueueAndPlayerTabs_keepNativeScaleAlphaAndNoOffscreenLayer() {
+        val context = ApplicationProvider.getApplicationContext<Application>()
+        val webViewController = RetainedYouTubeWebViewController(context)
+        val vm = CadenceViewModel(
+            repository = FakeCadenceRepository(),
+            localAudioEngine = FakeLocalAudioEngine(),
+            metronome = FakeMetronomeController(),
+            enablePositionTicker = false
+        )
+
+        composeRule.setContent {
+            CadenceTheme {
+                CadenceApp(
+                    viewModel = vm,
+                    windowLayoutInfo = null,
+                    isInPictureInPicture = false,
+                    isFullscreen = false,
+                    onToggleFullscreen = {},
+                    onPickLocalAudio = {},
+                    onExportSnapshot = {},
+                    onImportSnapshot = {},
+                    onOpenNewWindow = {},
+                    onOpenExternalYouTube = {},
+                    webViewController = webViewController,
+                    onCopyDroppedUri = {}
+                )
+            }
+        }
+        composeRule.waitForIdle()
+
+        vm.importYouTubePlaylist("https://youtube.com/playlist?list=PL1234567890")
+        composeRule.waitUntil(3000) { vm.uiState.value.activeTrack != null }
+        vm.togglePlayPause()
+        composeRule.waitForIdle()
+
+        fun assertWebViewClean(stageName: String) {
+            var v: View? = webViewController.webView
+            assertNotNull("WebView must be attached on $stageName", v?.parent)
+            while (v != null) {
+                assertEquals("Expected alpha=1 on $stageName ancestor ${v.javaClass.simpleName}", 1f, v.alpha, 0.001f)
+                assertEquals("Expected scaleX=1 on $stageName ancestor ${v.javaClass.simpleName}", 1f, v.scaleX, 0.001f)
+                assertEquals("Expected scaleY=1 on $stageName ancestor ${v.javaClass.simpleName}", 1f, v.scaleY, 0.001f)
+                assertEquals("Expected LAYER_TYPE_NONE on $stageName ancestor ${v.javaClass.simpleName}", View.LAYER_TYPE_NONE, v.layerType)
+                v = v.parent as? View
+            }
+        }
+
+        // Verify Queue mini-player host
+        assertWebViewClean("Queue mini-player")
+
+        // Switch to Player tab and verify Player stage host
+        composeRule.onNodeWithTag("nav_player").performClick()
+        composeRule.waitForIdle()
+        assertWebViewClean("Player stage")
+    }
+
+    @Test
+    fun keepPlayingInBackground_defaultsFalseOnColdLaunch_andTracksPlaybackState() {
+        val context = ApplicationProvider.getApplicationContext<Application>()
+        val controller = RetainedYouTubeWebViewController(context)
+        assertFalse(
+            "keepPlayingInBackground must default to false before playback so Activity surface lifecycle is never overridden on cold launch",
+            controller.webView.keepPlayingInBackground
+        )
+
+        controller.syncState(
+            videoId = "dQw4w9WgXcQ",
+            playlistId = null,
+            rate = 1.25f,
+            preservePitch = true,
+            isPlaying = true,
+            repeatOne = false
+        )
+        assertTrue(controller.webView.keepPlayingInBackground)
+
+        controller.syncState(
+            videoId = "dQw4w9WgXcQ",
+            playlistId = null,
+            rate = 1.25f,
+            preservePitch = true,
+            isPlaying = false,
+            repeatOne = false
+        )
+        assertFalse(controller.webView.keepPlayingInBackground)
+
+        controller.onAppBackgrounded(isPlaying = false)
+        controller.onAppForegrounded()
+        controller.onWindowResumed()
+        assertFalse(controller.webView.keepPlayingInBackground)
     }
 }

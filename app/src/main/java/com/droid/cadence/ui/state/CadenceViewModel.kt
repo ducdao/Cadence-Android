@@ -1123,13 +1123,27 @@ class CadenceViewModel(
     }
 
     fun onYouTubeTelemetry(positionSec: Int, durationSec: Int, playing: Boolean, appliedRate: Float) {
-        _uiState.update {
-            it.copy(
+        _uiState.update { cur ->
+            val nextDuration = if (durationSec > 0) durationSec else cur.durationSeconds
+            val nextPlaying = cur.isPlaying || playing
+            val rateUnchanged = cur.appliedWebRate != null &&
+                kotlin.math.abs(cur.appliedWebRate - appliedRate) < 0.005f
+            // For YouTube tracks, Compose does not display positionSeconds (YouTube's native scrubber does).
+            // Avoid redundant full-tree recompositions every 2s during steady-state playback.
+            if (cur.activeTrack?.source == TrackSource.YOUTUBE_MUSIC &&
+                cur.isPlaying == nextPlaying &&
+                cur.isYouTubeActivelyPlaying == playing &&
+                cur.durationSeconds == nextDuration &&
+                rateUnchanged
+            ) {
+                return@update cur
+            }
+            cur.copy(
                 positionSeconds = positionSec,
-                durationSeconds = if (durationSec > 0) durationSec else it.durationSeconds,
+                durationSeconds = nextDuration,
                 // Do not flip isPlaying to false on transient WebView buffering stalls,
                 // but track live video audio state accurately for the waveform visualizer.
-                isPlaying = it.isPlaying || playing,
+                isPlaying = nextPlaying,
                 isYouTubeActivelyPlaying = playing,
                 appliedWebRate = appliedRate
             )

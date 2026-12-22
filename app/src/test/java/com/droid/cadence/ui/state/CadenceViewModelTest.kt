@@ -177,6 +177,13 @@ class CadenceViewModelTest {
         // Resumes playing -> animates again, then Cadence Pause stops it
         vm.onYouTubeTelemetry(positionSec = 8, durationSec = 200, playing = true, appliedRate = 1.21f)
         assertTrue(vm.uiState.value.isAudioActivelyPlaying)
+        // Steady-state telemetry ticks with unchanged playing/duration/rate must not churn uiState
+        val steadyStateRef = vm.uiState.value
+        vm.onYouTubeTelemetry(positionSec = 10, durationSec = 200, playing = true, appliedRate = 1.21f)
+        assertTrue(
+            "Expected steady-state YouTube telemetry not to emit redundant Compose state updates",
+            vm.uiState.value === steadyStateRef
+        )
         vm.pausePlayback()
         assertFalse(vm.uiState.value.isAudioActivelyPlaying)
     }

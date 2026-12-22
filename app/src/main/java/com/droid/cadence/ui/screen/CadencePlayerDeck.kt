@@ -5,6 +5,7 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.foundation.background
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
@@ -28,12 +29,14 @@ import androidx.compose.material3.FilledIconButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
@@ -68,6 +71,7 @@ fun CadencePlayerDeckPane(
     state: CadenceUiState,
     webViewController: RetainedYouTubeWebViewController?,
     isFullscreen: Boolean,
+    embedYouTubeStage: Boolean = true,
     onUpdateTargetBpm: (Int) -> Unit,
     onStepTargetBpm: (Int) -> Unit,
     onToggleSmartHarmonic: (Boolean) -> Unit,
@@ -100,11 +104,18 @@ fun CadencePlayerDeckPane(
         label = "heroScale"
     )
 
-    Surface(
-        shape = RoundedCornerShape(24.dp),
-        color = MaterialTheme.colorScheme.surfaceContainerLowest,
-        modifier = modifier.fillMaxSize()
+    // Use unclipped background(RoundedCornerShape) instead of Surface(shape=...) on containers that
+    // wrap YouTubeMusicWebPlayerStage so Chromium's hardware HTML5 video surface never gets forced
+    // through an offscreen Compose clip/graphicsLayer (prevents CPU-GPU stalls & audio dropouts).
+    Box(
+        modifier = modifier
+            .fillMaxSize()
+            .background(
+                color = MaterialTheme.colorScheme.surfaceContainerLowest,
+                shape = RoundedCornerShape(24.dp)
+            )
     ) {
+        CompositionLocalProvider(LocalContentColor provides MaterialTheme.colorScheme.onSurface) {
         Column(
             modifier = Modifier
                 .fillMaxSize()
@@ -246,10 +257,13 @@ fun CadencePlayerDeckPane(
 
             // 2. Active Track Stage (YouTube Music WebView OR Local Audio Engine Deck)
             if (activeTrack != null && calc != null) {
-                Surface(
-                    shape = RoundedCornerShape(24.dp),
-                    color = MaterialTheme.colorScheme.surfaceContainer,
-                    modifier = Modifier.fillMaxWidth()
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(
+                            color = MaterialTheme.colorScheme.surfaceContainer,
+                            shape = RoundedCornerShape(24.dp)
+                        )
                 ) {
                     Column(
                         modifier = Modifier.padding(16.dp),
@@ -337,7 +351,7 @@ fun CadencePlayerDeckPane(
                         }
 
                         if (activeTrack.source == TrackSource.YOUTUBE_MUSIC && !activeTrack.videoId.isNullOrBlank()) {
-                            if (webViewController != null) {
+                            if (embedYouTubeStage && webViewController != null) {
                                 YouTubeMusicWebPlayerStage(
                                     controller = webViewController,
                                     isFullscreen = isFullscreen,
@@ -551,6 +565,7 @@ fun CadencePlayerDeckPane(
                     }
                 }
             }
+        }
         }
     }
 }

@@ -7,7 +7,6 @@ import android.content.ContextWrapper
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateDpAsState
@@ -22,7 +21,6 @@ import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -69,6 +67,7 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.IconButtonDefaults
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
@@ -86,9 +85,11 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -150,7 +151,6 @@ import com.droid.cadence.ui.icons.CadenceIcons
 import com.droid.cadence.ui.state.CadenceUiState
 import com.droid.cadence.ui.state.CadenceViewModel
 import com.droid.cadence.ui.theme.CadenceMotion
-import com.droid.cadence.ui.theme.expressiveEnter
 import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
 
@@ -201,6 +201,7 @@ fun CadenceApp(
     var audioDeviceDialogOpen by rememberSaveable { mutableStateOf(false) }
     var paceSheetDialogOpen by rememberSaveable { mutableStateOf(false) }
     var primaryPaneDp by rememberSaveable { mutableFloatStateOf(460f) }
+    var hasActivatedYouTubeStage by rememberSaveable { mutableStateOf(false) }
     var isTextInputFocused by remember { mutableStateOf(false) }
     val trackListState = rememberLazyListState()
 
@@ -219,12 +220,21 @@ fun CadenceApp(
         }
     }
 
-    // Keep retained YouTube WebView synced even when user switches tabs, enters PiP, or backgrounds the app
+    // Keep retained YouTube WebView synced once playback, live BPM scan, or Player tab is activated
     val activeTrackForWeb = state.activeTrack
     val activeCalcForWeb = activeTrackForWeb?.let { state.tempoFor(it) }
     val effectiveWebRate = state.effectivePlaybackRateOverride ?: activeCalcForWeb?.playbackRate ?: 1.0f
+    val isYouTubeTrackSelected = activeTrackForWeb != null &&
+        activeTrackForWeb.source == TrackSource.YOUTUBE_MUSIC &&
+        !activeTrackForWeb.videoId.isNullOrBlank()
+    if (isYouTubeTrackSelected && (state.isPlaying || activeDest == CadenceDestination.PLAYER || state.liveBpmScan != null)) {
+        hasActivatedYouTubeStage = true
+    } else if (!isYouTubeTrackSelected) {
+        hasActivatedYouTubeStage = false
+    }
     LaunchedEffect(
         webViewController,
+        hasActivatedYouTubeStage,
         activeTrackForWeb?.id,
         activeTrackForWeb?.videoId,
         activeTrackForWeb?.source,
@@ -243,7 +253,7 @@ fun CadenceApp(
             onListenResult = viewModel::onWebAudioListenResult,
             onListenFallback = viewModel::onWebAudioListenFallback
         )
-        if (activeTrackForWeb != null && activeTrackForWeb.source == TrackSource.YOUTUBE_MUSIC && !activeTrackForWeb.videoId.isNullOrBlank()) {
+        if (isYouTubeTrackSelected && hasActivatedYouTubeStage && activeTrackForWeb != null) {
             controller.syncState(
                 videoId = activeTrackForWeb.videoId,
                 playlistId = state.activePlaylist?.youtubePlaylistId,
@@ -253,7 +263,7 @@ fun CadenceApp(
                 repeatOne = state.settings.repeatMode == RepeatMode.REPEAT_ONE,
                 audioSaverMode = state.settings.audioSaverMode
             )
-        } else {
+        } else if (!isYouTubeTrackSelected) {
             controller.syncState(
                 videoId = null,
                 playlistId = null,
@@ -522,26 +532,71 @@ fun CadenceApp(
             }
 
             if (isCompact) {
-                // COMPACT PHONE LAYOUT (< 600.dp): Bottom NavigationBar + visible Mini-Player + 1 pane
+                // COMPACT PHONE LAYOUT (< 600.dp): Bottom NavigationBar + SINGLE persistent YouTube stage across ALL 4 tabs
+                // Keeping the WebView in one permanent keyed slot guarantees zero removeView/addView reparenting or audio cutouts on tab switches.
+                // Defer mounting until playback, Player tab, or BPM scan activates so cold launch renders pure Compose with zero black WebView flash.
+                val showCompactYouTubeDock = isYouTubeTrackSelected &&
+                    hasActivatedYouTubeStage &&
+                    webViewController != null
+
                 Scaffold(
                     containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
                     contentWindowInsets = WindowInsets.safeDrawing,
                     snackbarHost = { SnackbarHost(snackbarHostState) },
                     bottomBar = {
                         Column(modifier = Modifier.fillMaxWidth()) {
-                            if (showMiniPlayer && activeCalcForWeb != null) {
+                            if (showCompactYouTubeDock && activeTrackForWeb != null && webViewController != null) {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 10.dp, vertical = 4.dp)
+                                        .background(
+                                            color = MaterialTheme.colorScheme.secondaryContainer,
+                                            shape = RoundedCornerShape(20.dp)
+                                        )
+                                ) {
+                                    CompositionLocalProvider(LocalContentColor provides MaterialTheme.colorScheme.onSecondaryContainer) {
+                                        Column(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(horizontal = 10.dp, vertical = 6.dp),
+                                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                                        ) {
+                                            if (!playerDeckVisible && activeCalcForWeb != null) {
+                                                CompactNowPlayingHeaderRow(
+                                                    track = activeTrackForWeb,
+                                                    playbackRate = effectiveWebRate,
+                                                    targetBpm = state.settings.targetBpm,
+                                                    isPlaying = state.isPlaying,
+                                                    onOpenPlayer = { activeDestName = CadenceDestination.PLAYER.name },
+                                                    onTogglePlayPause = viewModel::togglePlayPause,
+                                                    onPlayNext = viewModel::playNextTrack,
+                                                    modifier = Modifier.testTag("compact_mini_player")
+                                                )
+                                            }
+                                            key("persistent_compact_youtube_stage") {
+                                                Box(
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .height(RetainedYouTubeWebViewController.MINI_PLAYER_MIN_HEIGHT_DP.dp)
+                                                ) {
+                                                    YouTubeMiniPlayerStage(controller = webViewController)
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            } else if (showMiniPlayer && activeCalcForWeb != null) {
                                 CompactNowPlayingMiniBar(
                                     track = activeTrackForWeb,
                                     playbackRate = effectiveWebRate,
                                     targetBpm = state.settings.targetBpm,
                                     isPlaying = state.isPlaying,
-                                    webViewController = webViewController,
+                                    webViewController = null,
                                     onOpenPlayer = { activeDestName = CadenceDestination.PLAYER.name },
                                     onTogglePlayPause = viewModel::togglePlayPause,
                                     onPlayNext = viewModel::playNextTrack,
-                                    modifier = Modifier
-                                        .padding(horizontal = 10.dp, vertical = 4.dp)
-                                        .expressiveEnter(key = "compact_mini", offsetY = 14.dp)
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
                                 )
                             }
                             val bottomBarInsets = WindowInsets.navigationBars
@@ -588,7 +643,6 @@ fun CadenceApp(
                             modifier = Modifier
                                 .weight(1f)
                                 .fillMaxWidth()
-                                .expressiveEnter(key = activeDest)
                         ) {
                             when (activeDest) {
                                 CadenceDestination.QUEUE -> CadenceTrackQueuePane(
@@ -623,6 +677,7 @@ fun CadenceApp(
                                     state = state,
                                     webViewController = webViewController,
                                     isFullscreen = isFullscreen,
+                                    embedYouTubeStage = false,
                                     onUpdateTargetBpm = viewModel::updateTargetBpm,
                                     onStepTargetBpm = viewModel::stepTargetBpm,
                                     onToggleSmartHarmonic = viewModel::toggleSmartHarmonicMatch,
@@ -1450,7 +1505,9 @@ private fun CadenceLibraryPane(
                                     .fillMaxWidth()
                                     .zIndex(if (isDragging) 1f else 0f)
                                     .animateItem(
-                                        placementSpec = if (isDragging) null else CadenceMotion.itemPlacementSpec
+                                        fadeInSpec = null,
+                                        placementSpec = if (isDragging) null else CadenceMotion.itemPlacementSpec,
+                                        fadeOutSpec = null
                                     )
                                     .graphicsLayer {
                                         translationY = if (isDragging) draggingOffsetY else 0f
@@ -2247,6 +2304,105 @@ private fun SettingsToggleRow(
 }
 
 @Composable
+private fun CompactNowPlayingHeaderRow(
+    track: Track,
+    playbackRate: Float,
+    targetBpm: Int,
+    isPlaying: Boolean,
+    onOpenPlayer: () -> Unit,
+    onTogglePlayPause: () -> Unit,
+    onPlayNext: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val miniBarInteraction = remember { MutableInteractionSource() }
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .defaultMinSize(minHeight = 52.dp)
+            .clickable(
+                interactionSource = miniBarInteraction,
+                indication = null,
+                onClick = onOpenPlayer
+            )
+            .pointerHoverIcon(PointerIcon.Hand),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        Surface(
+            shape = CircleShape,
+            color = MaterialTheme.colorScheme.primary,
+            modifier = Modifier.size(40.dp)
+        ) {
+            Box(contentAlignment = Alignment.Center) {
+                Icon(
+                    imageVector = CadenceIcons.PulseWave,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onPrimary,
+                    modifier = Modifier.size(20.dp)
+                )
+            }
+        }
+
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = track.title,
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.SemiBold,
+                color = MaterialTheme.colorScheme.onSecondaryContainer,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Text(
+                text = "${TempoEngine.formatRate(playbackRate)} · $targetBpm BPM",
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.8f),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+
+        val miniPlayCorner by animateDpAsState(
+            targetValue = if (isPlaying) 14.dp else 24.dp,
+            animationSpec = CadenceMotion.fastSpatial(),
+            label = "miniPlayCorner"
+        )
+        FilledIconButton(
+            onClick = onTogglePlayPause,
+            shape = RoundedCornerShape(miniPlayCorner),
+            colors = IconButtonDefaults.filledIconButtonColors(
+                containerColor = MaterialTheme.colorScheme.primary,
+                contentColor = MaterialTheme.colorScheme.onPrimary
+            ),
+            modifier = Modifier
+                .minimumInteractiveComponentSize()
+                .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                .testTag("mini_play_pause_button")
+                .pointerHoverIcon(PointerIcon.Hand)
+        ) {
+            Icon(
+                imageVector = if (isPlaying) CadenceIcons.Pause else CadenceIcons.Play,
+                contentDescription = if (isPlaying) "Pause" else "Play"
+            )
+        }
+
+        IconButton(
+            onClick = onPlayNext,
+            modifier = Modifier
+                .minimumInteractiveComponentSize()
+                .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                .testTag("mini_next_button")
+                .pointerHoverIcon(PointerIcon.Hand)
+        ) {
+            Icon(
+                imageVector = CadenceIcons.SkipNext,
+                contentDescription = "Next track",
+                tint = MaterialTheme.colorScheme.onSecondaryContainer
+            )
+        }
+    }
+}
+
+@Composable
 private fun CompactNowPlayingMiniBar(
     track: Track,
     playbackRate: Float,
@@ -2258,115 +2414,43 @@ private fun CompactNowPlayingMiniBar(
     onPlayNext: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    Surface(
-        shape = RoundedCornerShape(20.dp),
-        color = MaterialTheme.colorScheme.secondaryContainer,
-        tonalElevation = 2.dp,
+    // Use unclipped background(RoundedCornerShape) instead of Surface(shape=...) so the nested
+    // YouTubeMiniPlayerStage WebView has ZERO ancestor graphicsLayer/clipping (prevents GPU stalls & audio dropouts).
+    Box(
         modifier = modifier
             .fillMaxWidth()
+            .background(
+                color = MaterialTheme.colorScheme.secondaryContainer,
+                shape = RoundedCornerShape(20.dp)
+            )
             .testTag("compact_mini_player")
     ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .defaultMinSize(minHeight = 64.dp)
-                .clickable(onClick = onOpenPlayer)
-                .pointerHoverIcon(PointerIcon.Hand)
-                .padding(horizontal = 10.dp, vertical = 6.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
-            if (track.source == TrackSource.YOUTUBE_MUSIC && webViewController != null) {
-                YouTubeMiniPlayerStage(controller = webViewController)
-            } else {
-                Surface(
-                    shape = CircleShape,
-                    color = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.size(48.dp)
-                ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Icon(
-                            imageVector = CadenceIcons.PulseWave,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.onPrimary
-                        )
+        CompositionLocalProvider(LocalContentColor provides MaterialTheme.colorScheme.onSecondaryContainer) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                CompactNowPlayingHeaderRow(
+                    track = track,
+                    playbackRate = playbackRate,
+                    targetBpm = targetBpm,
+                    isPlaying = isPlaying,
+                    onOpenPlayer = onOpenPlayer,
+                    onTogglePlayPause = onTogglePlayPause,
+                    onPlayNext = onPlayNext
+                )
+
+                if (track.source == TrackSource.YOUTUBE_MUSIC && webViewController != null) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(RetainedYouTubeWebViewController.MINI_PLAYER_MIN_HEIGHT_DP.dp)
+                    ) {
+                        YouTubeMiniPlayerStage(controller = webViewController)
                     }
                 }
-            }
-
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = track.title,
-                    style = MaterialTheme.typography.titleSmall,
-                    fontWeight = FontWeight.SemiBold,
-                    color = MaterialTheme.colorScheme.onSecondaryContainer,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-                Text(
-                    text = "${TempoEngine.formatRate(playbackRate)} · $targetBpm BPM",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.8f),
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
-
-            val miniPlayInteraction = remember { MutableInteractionSource() }
-            val miniPlayPressed by miniPlayInteraction.collectIsPressedAsState()
-            val miniPlayCorner by animateDpAsState(
-                targetValue = if (isPlaying) 14.dp else 24.dp,
-                animationSpec = CadenceMotion.fastSpatial(),
-                label = "miniPlayCorner"
-            )
-            val miniPlayScale by animateFloatAsState(
-                targetValue = if (miniPlayPressed) 0.90f else 1f,
-                animationSpec = CadenceMotion.quickSpatial(),
-                label = "miniPlayScale"
-            )
-            FilledIconButton(
-                onClick = onTogglePlayPause,
-                interactionSource = miniPlayInteraction,
-                shape = RoundedCornerShape(miniPlayCorner),
-                colors = IconButtonDefaults.filledIconButtonColors(
-                    containerColor = MaterialTheme.colorScheme.primary,
-                    contentColor = MaterialTheme.colorScheme.onPrimary
-                ),
-                modifier = Modifier
-                    .minimumInteractiveComponentSize()
-                    .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
-                    .graphicsLayer {
-                        scaleX = miniPlayScale
-                        scaleY = miniPlayScale
-                    }
-                    .testTag("mini_play_pause_button")
-                    .pointerHoverIcon(PointerIcon.Hand)
-            ) {
-                AnimatedContent(
-                    targetState = isPlaying,
-                    transitionSpec = { CadenceMotion.iconSwapTransition },
-                    label = "miniPlayIcon"
-                ) { playing ->
-                    Icon(
-                        imageVector = if (playing) CadenceIcons.Pause else CadenceIcons.Play,
-                        contentDescription = if (playing) "Pause" else "Play"
-                    )
-                }
-            }
-
-            IconButton(
-                onClick = onPlayNext,
-                modifier = Modifier
-                    .minimumInteractiveComponentSize()
-                    .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
-                    .testTag("mini_next_button")
-                    .pointerHoverIcon(PointerIcon.Hand)
-            ) {
-                Icon(
-                    imageVector = CadenceIcons.SkipNext,
-                    contentDescription = "Next track",
-                    tint = MaterialTheme.colorScheme.onSecondaryContainer
-                )
             }
         }
     }

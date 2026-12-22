@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="Theme.Cadence" parent="android:Theme.Material.NoActionBar">
+        <item name="android:windowBackground">@color/cadence_window_bg</item>
+    </style>
+    <color name="cadence_window_bg">#231917</color>
+</resources>

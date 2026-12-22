@@ -22,7 +22,7 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.compose.foundation.isSystemInDarkTheme
-import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -92,7 +92,8 @@ class MainActivity : ComponentActivity() {
     private val windowLayoutInfoFlow = MutableStateFlow<WindowLayoutInfo?>(null)
     private val isInPipState = mutableStateOf(false)
     private val isFullscreenState = mutableStateOf(false)
-    private val webViewController by lazy { RetainedYouTubeWebViewController(applicationContext) }
+    // Deferred until after Frame 1 commits so Chromium WebView init never blocks Activity startup or races with Surface creation
+    private val webViewControllerState = mutableStateOf<RetainedYouTubeWebViewController?>(null)
 
     private var connectivityCallback: ConnectivityManager.NetworkCallback? = null
 
@@ -175,6 +176,10 @@ class MainActivity : ComponentActivity() {
             handleIncomingIntent(intent)
         }
         addOnNewIntentListener { newIntent ->
+            if (newIntent.action == Intent.ACTION_MAIN) {
+                // Relaunching from home screen should always show the main Cadence UI, never a stale fullscreen black box
+                isFullscreenState.value = false
+            }
             handleIncomingIntent(newIntent)
         }
 
@@ -198,7 +203,7 @@ class MainActivity : ComponentActivity() {
             val layoutInfo by windowLayoutInfoFlow.collectAsState()
             val darkTheme = isSystemInDarkTheme()
             val expandedPlayer = isFullscreenState.value
-            SideEffect {
+            LaunchedEffect(expandedPlayer, darkTheme) {
                 val controller = WindowCompat.getInsetsController(window, window.decorView)
                 controller.show(WindowInsetsCompat.Type.systemBars())
                 val lightIcons = expandedPlayer || darkTheme
@@ -217,11 +222,18 @@ class MainActivity : ComponentActivity() {
                     onImportSnapshot = { importSnapshotLauncher.launch(arrayOf("application/json", "text/*")) },
                     onOpenNewWindow = ::launchAdjacentWindow,
                     onOpenExternalYouTube = ::openTrackInYouTubeMusic,
-                    webViewController = webViewController,
+                    webViewController = webViewControllerState.value,
                     onCopyDroppedUri = { uri ->
                         viewModel.importLocalAudioUris(listOf(uri))
                     }
                 )
+            }
+        }
+
+        // Warm up the retained WebView AFTER the first Compose frame has been posted to ViewRootImpl
+        window.decorView.post {
+            if (!isFinishing && !isDestroyed && webViewControllerState.value == null) {
+                webViewControllerState.value = RetainedYouTubeWebViewController(applicationContext)
             }
         }
     }
@@ -229,17 +241,29 @@ class MainActivity : ComponentActivity() {
     override fun onStart() {
         super.onStart()
         viewModel.setAppForegroundState(true)
-        webViewController.onAppForegrounded()
+        if (!viewModel.uiState.value.isPlaying) {
+            isFullscreenState.value = false
+        }
+        webViewControllerState.value?.onAppForegrounded()
+    }
+
+    override fun onResume() {
+        super.onResume()
+        // Force a fresh HardwareRenderer paint pass after returning from Recents or cold launch
+        window.decorView.post {
+            window.decorView.invalidate()
+            webViewControllerState.value?.onWindowResumed()
+        }
     }
 
     override fun onStop() {
         val playing = viewModel.uiState.value.isPlaying
         viewModel.setAppForegroundState(false)
-        webViewController.onAppBackgrounded(isPlaying = playing)
+        webViewControllerState.value?.onAppBackgrounded(isPlaying = playing)
         super.onStop()
         if (playing) {
             window.decorView.post {
-                webViewController.onAppBackgrounded(isPlaying = viewModel.uiState.value.isPlaying)
+                webViewControllerState.value?.onAppBackgrounded(isPlaying = viewModel.uiState.value.isPlaying)
             }
         }
     }
@@ -248,7 +272,8 @@ class MainActivity : ComponentActivity() {
         runCatching { unregisterReceiver(mediaCommandReceiver) }
         unregisterNetworkMonitor()
         if (isFinishing) {
-            runCatching { webViewController.destroy() }
+            runCatching { webViewControllerState.value?.destroy() }
+            webViewControllerState.value = null
         }
         super.onDestroy()
     }

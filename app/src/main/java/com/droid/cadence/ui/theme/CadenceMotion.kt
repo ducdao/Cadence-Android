@@ -30,6 +30,7 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.launch
+import kotlin.math.abs
 
 /**
  * Snappy Material 3 Expressive motion physics for Cadence.
@@ -113,8 +114,12 @@ object CadenceMotion {
 }
 
 /**
- * Single-mount expressive entrance animation (fast upward glide + crisp fade)
- * that never overlaps outgoing composables — safe for retained AndroidViews / WebViews.
+ * Single-mount expressive entrance animation (fast upward glide + crisp fade) for WebView-free
+ * containers. Detaches its graphicsLayer completely once settled (~135ms) so zero persistent
+ * offscreen RenderNode overhead remains.
+ *
+ * IMPORTANT: Never apply this to an ancestor of an AndroidView(WebView) — hardware HTML5 video
+ * surfaces must stay free of ancestor graphicsLayer / alpha compositing to avoid audio dropouts.
  */
 fun Modifier.expressiveEnter(
     key: Any?,
@@ -122,7 +127,7 @@ fun Modifier.expressiveEnter(
 ): Modifier = composed {
     val density = LocalDensity.current
     val initialPx = remember(density, offsetY) { with(density) { offsetY.toPx() } }
-    val alpha = remember(key) { Animatable(0.72f) }
+    val alpha = remember(key) { Animatable(0.76f) }
     val translation = remember(key) { Animatable(initialPx) }
 
     LaunchedEffect(key) {
@@ -140,8 +145,14 @@ fun Modifier.expressiveEnter(
         }
     }
 
-    graphicsLayer {
-        this.alpha = alpha.value
-        this.translationY = translation.value
+    val curAlpha = alpha.value
+    val curTranslation = translation.value
+    if (curAlpha >= 0.999f && abs(curTranslation) < 0.5f) {
+        this
+    } else {
+        graphicsLayer {
+            this.alpha = curAlpha
+            this.translationY = curTranslation
+        }
     }
 }

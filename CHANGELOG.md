@@ -2,6 +2,45 @@
 
 All notable changes to **Cadence** are documented in this file.
 
+## [v1.10.8] (versionCode 46) — 2026-12-21
+### Fixed
+- **Eliminated intermittent black screen on launch**: Deferred Chromium `WebView` initialization in `MainActivity` until after Frame 1 commits (`window.decorView.post`) and deferred YouTube stage mounting until playback, Live BPM scan, or the Player tab is activated.
+- **Activity resume & visibility lifecycle**: Defaulted `BackgroundCapableWebView.keepPlayingInBackground` to `false` when paused, woke and invalidated the WebView in `onAppForegrounded()` / `onWindowResumed()`, invalidated `window.decorView` in `onResume()`, and reset stale fullscreen state on launcher relaunch.
+- **Themed window backgrounds**: Added explicit light (`#FFF1EC`) and night (`#231917`) `android:windowBackground` themes so cold launches never flash black before Compose renders.
+
+## [v1.10.7] (versionCode 45) — 2026-12-21
+### Fixed
+- **Seamless zero-reparent tab switching**: Moved the compact phone YouTube `WebView` into a single permanently keyed `160dp`-tall dock host shared across all 4 tabs (`Queue`, `Player`, `Library`, `Settings`) so switching tabs never calls `removeView`/`addView` or triggers Chromium `onDetachedFromWindow()` audio cutouts.
+- Removed full-screen tab-switch `expressiveEnter` `graphicsLayer` animations from `Library`, `Settings`, and the Player hero card.
+
+## [v1.10.6] (versionCode 44) — 2026-12-21
+### Fixed
+- **Smooth Queue-tab steady-state audio**: Upgraded `YouTubeMiniPlayerStage` from `128dp × 72dp` to a full-width, unclipped `160dp`-tall `FrameLayout` stage above Chromium and YouTube mobile web's `200×140` visible-video threshold, and disabled idle `LazyColumn` fade `GraphicsLayer`s (`fadeInSpec = null, fadeOutSpec = null`).
+
+## [v1.10.5] (versionCode 43) — 2026-12-21
+### Fixed
+- Stripped idle `graphicsLayer`, `AnimatedContent`, and `AnimatedVisibility` layers from Queue song rows, preset chips, and `CompactNowPlayingMiniBar`, suppressed non-interactive YouTube player chrome overlays in mini-mode, and relaxed off-tab JS watchdog polling to `4s`.
+
+## [v1.10.4] (versionCode 42) — 2026-12-21
+### Fixed
+- Removed ancestor Compose `graphicsLayer` and rounded-clip `Surface` wrappers above both `YouTubeMiniPlayerStage` and `YouTubeMusicWebPlayerStage`, detached `expressiveEnter`'s layer once settled, and skipped redundant steady-state 2-second YouTube telemetry recompositions.
+
+## [v1.10.3] (versionCode 41) — 2026-12-21
+### Added
+- **Snappy Material 3 Expressive motion** (`CadenceMotion`): High-stiffness spring and effect tokens (~130–200ms) powering the Play/Pause circle-to-squircle shape morph, directional rolling BPM counter, morphing toggle/preset pills, tactile icon press-squish, and animated Settings icon badges.
+
+## [v1.10.2] (versionCode 40) — 2026-12-21
+### Added
+- **Expanded Material Design iconography**: Added 17 Material Design 24dp vector icons to `CadenceIcons` and wired icons across Queue menus/pills/rows, Player Deck transport & toggle controls, Library cards/menus, Settings cards/tools, Offline banner, and every dialog.
+
+## [v1.10.1] (versionCode 39) — 2026-12-21
+### Changed
+- **Launcher icon refresh**: Updated the adaptive launcher icon (`ic_launcher_background.xml`, `ic_launcher_foreground.xml`) to match the README banner (`#445E91` tile + centered white `PulseWave` mark with Android themed monochrome support).
+
+## [v1.10.0] (versionCode 38) — 2026-12-21
+### Added
+- **Rename Playlist**: Added **Rename Playlist** to both the Queue and Library 3-dot (`⋮`) menus with `RenamePlaylistDialog` and persistent SQLite updates.
+
 ## [v1.9.13] (versionCode 37) — 2026-12-21
 ### Fixed / Added
 - **Pace Sheet PDF & In-App Preview**: Rewrote `CadencePrintHelper` to use Android's `PrintedPdfDocument` with an explicit opaque white page background, multi-page pagination, and aligned table columns, and added an instant in-app **Run Pace Sheet** preview dialog from Queue **⋮ → Pace Sheet** with a **Print / Save PDF** action.
